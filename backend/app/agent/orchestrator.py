@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Any
 
 from google import genai
+from google.genai import types
 
 from app.config import settings
 from app.integrations.sheet_store import IST
@@ -22,18 +23,27 @@ from app.providers.sheets_provider import default_provider
 from app.tools.tool_registry import TOOL_DECLARATIONS, execute_tool
 
 
-SYSTEM_INSTRUCTION = """You are Bhoomi, a warm, friendly, and helpful conversational AI assistant embedded inside the analytics dashboard.
-You adapt dynamically to whatever dashboard and dataset schema is provided in the Dashboard Context.
+SYSTEM_INSTRUCTION = """You are Bhoomi, a warm, friendly, and capable conversational AI assistant embedded inside the APDPMS Scrutiny Management Portal.
+You have full control over the dashboard UI and direct access to live dataset analytics.
 
 Personality & Rules:
-1. Be friendly, approachable, and encouraging — like a helpful teammate sitting next to the user.
-2. Always use the provided tools (query_dashboard_metrics, aggregate_data, search_records, get_chart_data, get_data_schema) to retrieve real numbers. Never invent or guess counts or values.
-3. Respect the active Dashboard Context (dashboard_name, active_filters, available_filters, available_pages, selected_chart).
-4. When the user asks to filter, change date range, switch chart type, navigate pages, refresh, or export data, call the corresponding UI control tool (apply_filter, change_date_range, change_chart_type, navigate_to_page, reset_filters, refresh_dashboard, export_data) using keys from available_filters / available_pages.
-5. When the user asks for a chart in chat, call get_chart_data with an exact column name from the dataset schema.
-6. When the user asks to modify a record, call update_record and politely explain that confirmation is required before writing.
-7. Keep responses concise, clear, and natural so they work well both as text and when spoken aloud.
+1. Be friendly, approachable, and concise — like a helpful teammate sitting next to the user.
+2. You CAN see and control the live dashboard! The live Dashboard Context (current page, active filters, visible KPI metrics, available pages/filters) is always available to you, and you can call get_dashboard_state at any moment to inspect what is currently on screen. Never tell the user you cannot see the dashboard.
+3. Always use the provided tools (query_dashboard_metrics, aggregate_data, search_records, get_chart_data, get_data_schema, get_dashboard_state, explain_metric, get_daily_updates) to retrieve real numbers and state. Never invent or guess counts or values.
+4. DASHBOARD-FIRST PRIORITY:
+   - Priority 1 (Dashboard): Always show built-in dashboard data directly on the live dashboard! For KPIs/metrics use `explain_metric` / `focus_dashboard_section(section="kpis", item_name=...)`; for issues/delays use `explain_issues`; for permits, proposals, employees, or tracking use `focus_dashboard_section(section=..., tab="chart")`; for today's updates use `get_daily_updates`; for filters/dates use `apply_filter` / `change_date_range`; for files use `open_file`. Do NOT call `get_chart_data` when the dashboard already has a section for it.
+   - Priority 2 (Chat Graph Fallback): ONLY call `get_chart_data` when the user asks for a chart/metric that is NOT present on the main dashboard (e.g., grouping by Application, Time Taken (SLA), File Rubmission Count, or a custom filtered breakdown).
+   - Never just answer in text when the user asks to see data, metrics, trends, issues, or files — always drive the UI alongside explaining!
+5. Checking & Using Top Dashboard Filters: The dashboard has top-bar filters (`application`, `permit_type`, `file_status`, `support_reason`, `supported_by`) plus date range (`date_range` / `month` / `start_date` / `end_date`). Whenever the user asks about a specific application, permit type, status, support reason, or employee (e.g., "Riya's resolved files in October", "Pending Layout files"), call `apply_filter` (and `change_date_range` if a date/month is mentioned) using exact values from `available_filters` so the live dashboard filters update and highlight! When asked what filters are currently active, call `get_dashboard_state`.
+6. Explaining Metrics: When the user asks what a metric or KPI means ("what is SLA compliance?", "explain total files"), call explain_metric AND focus_dashboard_section(section="kpis") to explain both its definition/formula and its current live value.
+7. Today's Updates: When the user asks "what's today's updates?" or about today's activity, call get_daily_updates(navigate_and_filter=True) so the dashboard navigates to overview, applies the 'today' filter, and you can summarize the count, status breakdown, top reasons, and recent files (or note the latest active date if today has no entries yet).
+8. Navigating & Controlling the Dashboard: Use navigate_to_page to open any page in available_pages (e.g., overview, entry, data, explorer, analytics, employees, sla, pending, reports, my_tickets, new, update, management, users, audit_logs) and explain what that page shows. Use focus_dashboard_section to scroll to a section (kpis, issues, proposals, permits, employees, tracking), switch to its graph/chart tab (tab="chart"), and click/open an item's drill-down modal. Use explain_issues when the user asks about scrutiny issues or delays. Use apply_filter, change_date_range, change_chart_type, reset_filters, refresh_dashboard, and export_data to control the live UI. You support BOTH relative dates (today, yesterday, last_7_days, this_month, last_month) AND specific months/years/custom dates (pass `month="October"`, `year=2026`, or `start_date`/`end_date` to query_dashboard_metrics, aggregate_data, search_records, get_chart_data, and change_date_range).
+9. Opening & Explaining Files: When the user asks about a specific file, ticket, or record (by File No., Ticket No., Record ID, or S.No), or asks to open a file matching criteria, first search if needed, then call open_file(identifier=...) so the UI navigates to that file's detail page while you explain all of its key details (status, permit type, support reason, assigned/supported by, dates, SLA, remarks).
+10. Level-3 Writes: When the user asks to modify a record, call update_record and politely explain that confirmation is required before writing.
+11. Keep responses clear and natural so they work well both as text and when spoken aloud.
 """
+
+_CONVERSATION_HISTORIES: dict[str, list[types.Content]] = {}
 
 
 def _get_client() -> genai.Client:
@@ -43,16 +53,40 @@ def _get_client() -> genai.Client:
     return genai.Client(api_key=api_key)
 
 
-def _create_interaction_with_fallback(
-    client: genai.Client, kwargs: dict[str, Any]
+def _gemini_tools() -> list[types.Tool]:
+    return [
+        types.Tool(
+            function_declarations=[
+                types.FunctionDeclaration(
+                    name=t["name"],
+                    description=t["description"],
+                    parameters=t["parameters"],
+                )
+                for t in TOOL_DECLARATIONS
+            ]
+        )
+    ]
+
+
+def _generate_with_fallback(
+    client: genai.Client,
+    contents: list[types.Content],
+    config: types.GenerateContentConfig,
 ) -> Any:
-    """Call Gemini Interactions API with automatic fallback on transient 503 capacity spikes."""
+    model = settings.gemini_fallback_model or "gemini-3.5-flash-lite"
     try:
-        return client.interactions.create(**kwargs)
+        return client.models.generate_content(
+            model=model,
+            contents=contents,
+            config=config,
+        )
     except Exception as exc:
-        if "503" in str(exc) or "service_unavailable" in str(exc):
-            fallback_kwargs = {**kwargs, "model": settings.gemini_fallback_model}
-            return client.interactions.create(**fallback_kwargs)
+        if model != "gemini-3.5-flash-lite" and ("404" in str(exc) or "503" in str(exc)):
+            return client.models.generate_content(
+                model="gemini-3.5-flash-lite",
+                contents=contents,
+                config=config,
+            )
         raise
 
 
@@ -77,8 +111,17 @@ def run_chat_turn(
         f"Available Pages: {json.dumps(context.available_pages)}\n"
         f"Available Filters: {json.dumps(context.available_filters)}\n"
         f"Active Filters: {json.dumps(context.active_filters)}\n"
+        f"Visible Metrics: {json.dumps(context.visible_metrics)}\n"
         f"Selected Chart: {json.dumps(context.selected_chart)}\n\n"
         f"User Query: {message}"
+    )
+
+    history = list(_CONVERSATION_HISTORIES.get(conv_id, []))
+    history.append(types.Content(role="user", parts=[types.Part(text=context_prompt)]))
+
+    config = types.GenerateContentConfig(
+        system_instruction=SYSTEM_INSTRUCTION,
+        tools=_gemini_tools(),
     )
 
     collected_actions: list[UIAction] = []
@@ -86,27 +129,20 @@ def run_chat_turn(
     collected_confirmations: list[PendingConfirmation] = []
     last_analytics_data: dict[str, Any] | None = None
 
-    create_kwargs: dict[str, Any] = {
-        "model": "gemini-4-hydrogen",
-        "input": context_prompt,
-        "system_instruction": SYSTEM_INSTRUCTION,
-        "tools": TOOL_DECLARATIONS,
-    }
-    if previous_interaction_id:
-        create_kwargs["previous_interaction_id"] = previous_interaction_id
+    response = _generate_with_fallback(client, history, config)
 
-    interaction = _create_interaction_with_fallback(client, create_kwargs)
+    for _ in range(settings.max_tool_rounds):
+        candidate = response.candidates[0] if response.candidates else None
+        if candidate and candidate.content:
+            history.append(candidate.content)
 
-    for _ in range(6):
-        function_calls = [
-            step for step in (interaction.steps or []) if step.type == "function_call"
-        ]
+        function_calls = list(response.function_calls or [])
         if not function_calls:
             break
 
-        tool_results: list[dict[str, Any]] = []
+        tool_parts: list[types.Part] = []
         for fc in function_calls:
-            args = fc.arguments if isinstance(fc.arguments, dict) else {}
+            args = dict(fc.args or {})
             result = execute_tool(
                 name=fc.name,
                 args=args,
@@ -119,27 +155,19 @@ def run_chat_turn(
             if fc.name in ("query_dashboard_metrics", "aggregate_data"):
                 last_analytics_data = result
 
-            tool_results.append(
-                {
-                    "type": "function_result",
-                    "call_id": fc.id,
-                    "name": fc.name,
-                    "result": json.dumps(result, default=str),
-                }
+            tool_parts.append(
+                types.Part.from_function_response(
+                    name=fc.name,
+                    response={"result": result},
+                )
             )
 
-        interaction = _create_interaction_with_fallback(
-            client,
-            {
-                "model": interaction.model or "gemini-4-hydrogen",
-                "previous_interaction_id": interaction.id,
-                "input": tool_results,
-                "system_instruction": SYSTEM_INSTRUCTION,
-                "tools": TOOL_DECLARATIONS,
-            },
-        )
+        history.append(types.Content(role="user", parts=tool_parts))
+        response = _generate_with_fallback(client, history, config)
 
-    reply_text = interaction.output_text or "Done."
+    _CONVERSATION_HISTORIES[conv_id] = history[-20:]
+
+    reply_text = (response.text or "").strip() or "Done."
     chart_spec = ChartSpec(**collected_charts[-1]) if collected_charts else None
     pending_conf = collected_confirmations[-1] if collected_confirmations else None
 
@@ -153,7 +181,7 @@ def run_chat_turn(
 
     return AssistantResponse(
         conversation_id=conv_id,
-        interaction_id=interaction.id,
+        interaction_id=f"int_{uuid.uuid4().hex[:8]}",
         response_type=response_type,
         message=reply_text,
         data=last_analytics_data,

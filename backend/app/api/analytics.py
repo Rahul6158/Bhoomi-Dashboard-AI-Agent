@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, HTTPException, Query
 
 from app.analytics.chart_builder import build_chart_spec
 from app.analytics.comparisons import compare_entities
 from app.analytics.investigations import investigate_delays_and_reasons
 from app.analytics.query_engine import fetch_summary_metrics, filter_rows, parse_iso_date
 from app.integrations.sheet_store import sheet_store
+from app.providers.sheets_provider import default_provider
 
 router = APIRouter(prefix="/api", tags=["analytics"])
 
@@ -156,3 +157,69 @@ def get_overview(
 @router.post("/data/refresh")
 def refresh_data():
     return sheet_store.sync()
+
+
+def _normalize_record_for_ui(row: dict) -> dict:
+    rec_id = str(row.get("Record ID") or row.get("File No.") or row.get("S.No") or row.get("_row") or "").strip()
+    return {
+        "recordId": rec_id,
+        "sNo": row.get("S.No", ""),
+        "fileNo": row.get("File No.", ""),
+        "ticketNo": row.get("Ticket No./Tracker No.", ""),
+        "permitType": row.get("Permit Type", ""),
+        "application": row.get("Application", ""),
+        "proposalCategory": row.get("Proposal Category", ""),
+        "supportReason": row.get("Scruitny Support Reason", ""),
+        "supportedBy": row.get("Supported By", ""),
+        "assignedTo": row.get("Assigned to", ""),
+        "fileStatus": row.get("File Status", ""),
+        "startDate": row.get("Start Date", ""),
+        "startTime": row.get("Start Time", ""),
+        "endDate": row.get("End Date", ""),
+        "endTime": row.get("End Time", ""),
+        "totalHours": row.get("Total Hours", ""),
+        "timeTakenSla": row.get("Time Taken (SLA)", ""),
+        "resubmissionCount": row.get("File Rubmission Count", 0),
+        "remarks": row.get("Remarks", ""),
+        "fileSentDate": row.get("File Sent to Scrutiny Date", ""),
+        "fileAssignedDate": row.get("File Assigned to Scrutiny Console", ""),
+    }
+
+
+@router.get("/analytics/records")
+def list_records(
+    search: str = Query(""),
+    file_status: str = Query("All"),
+    permit_type: str = Query("All"),
+    application: str = Query("All"),
+    supported_by: str = Query("All"),
+    support_reason: str = Query("All"),
+    date_range: str = Query("all"),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(25, ge=1, le=200),
+):
+    sheet_store.ensure_loaded()
+    filtered = filter_rows(
+        permit_type=permit_type,
+        supported_by=supported_by,
+        file_status=file_status,
+        application=application,
+        support_reason=support_reason,
+        date_range=date_range,
+        search=search or None,
+    )
+    total = len(filtered)
+    total_pages = max(1, (total + page_size - 1) // page_size)
+    ordered = list(reversed(filtered))
+    start = (page - 1) * page_size
+    items = [_normalize_record_for_ui(r) for r in ordered[start : start + page_size]]
+    return {"items": items, "total": total, "page": page, "totalPages": total_pages}
+
+
+@router.get("/analytics/record/{record_id:path}")
+def get_record_details(record_id: str):
+    sheet_store.ensure_loaded()
+    row = default_provider.find_record(record_id)
+    if not row:
+        raise HTTPException(status_code=404, detail=f"Record '{record_id}' not found.")
+    return {"record": _normalize_record_for_ui(row), "linkedActivities": [], "auditHistory": []}

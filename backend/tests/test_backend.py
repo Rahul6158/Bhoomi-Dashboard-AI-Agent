@@ -131,6 +131,93 @@ class BackendProductionTests(unittest.TestCase):
         self.assertTrue(res["executed"])
         self.assertEqual(provider.rows[0]["status"], "Closed")
 
+    def test_dashboard_control_tools(self) -> None:
+        provider = MockProvider()
+        ctx = DashboardContext(
+            dashboard_id="data",
+            dashboard_name="Source Data",
+            active_filters={"region": "North", "date_range": "today"},
+            available_filters={"region": ["All", "North", "South"]},
+            available_pages=["overview", "data", "sla", "pending"],
+            visible_metrics={"total_files": 2},
+        )
+        actions: list[UIAction] = []
+        charts: list[dict[str, Any]] = []
+        confs: list[PendingConfirmation] = []
+
+        state = execute_tool("get_dashboard_state", {}, ctx, actions, charts, confs, provider=provider)
+        self.assertEqual(state["active_filters"]["region"], "North")
+        self.assertEqual(state["visible_metrics"]["total_files"], 2)
+
+        metric = execute_tool(
+            "explain_metric",
+            {"metric_name": "sla_compliance"},
+            ctx,
+            actions,
+            charts,
+            confs,
+            provider=provider,
+        )
+        self.assertEqual(metric["metric_key"], "sla_compliance")
+        self.assertIn("formula", metric["definition"])
+        self.assertEqual(actions[-1].type, "focus_section")
+        self.assertEqual(actions[-1].payload["item_name"], "sla_compliance")
+
+        actions.clear()
+        updates = execute_tool(
+            "get_daily_updates",
+            {"navigate_and_filter": True},
+            ctx,
+            actions,
+            charts,
+            confs,
+            provider=provider,
+        )
+        self.assertEqual(updates["date_range"], "today")
+        self.assertEqual([a.type for a in actions], ["navigate_to_page", "change_date_range"])
+        self.assertEqual(actions[0].payload["page"], "overview")
+        self.assertEqual(actions[1].payload["date_range"], "today")
+
+        opened = execute_tool(
+            "open_file",
+            {"identifier": "T-1"},
+            ctx,
+            actions,
+            charts,
+            confs,
+            provider=provider,
+        )
+        self.assertEqual(opened["status"], "opened")
+        self.assertEqual(opened["route"], "/tickets/T-1")
+        self.assertEqual(actions[-1].type, "open_file")
+
+        focused = execute_tool(
+            "focus_dashboard_section",
+            {"section": "employees", "tab": "chart", "item_name": "Riya"},
+            ctx,
+            actions,
+            charts,
+            confs,
+            provider=provider,
+        )
+        self.assertEqual(focused["status"], "focused")
+        self.assertEqual(actions[-1].type, "focus_section")
+        self.assertEqual(actions[-1].payload["section"], "employees")
+        self.assertEqual(actions[-1].payload["tab"], "chart")
+
+        issues = execute_tool(
+            "explain_issues",
+            {"issue_name": "Printing Failed", "show_chart": True, "open_files": True},
+            ctx,
+            actions,
+            charts,
+            confs,
+            provider=provider,
+        )
+        self.assertEqual(issues["issue_name"], "Printing Failed")
+        self.assertEqual(actions[-1].type, "focus_section")
+        self.assertTrue(actions[-1].payload["show_files"])
+
 
 if __name__ == "__main__":
     unittest.main()

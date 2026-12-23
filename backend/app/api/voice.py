@@ -58,6 +58,7 @@ async def voice_live_ws(websocket: WebSocket, language: str = Query("en-US")):
     )
 
     current_context = DashboardContext()
+    last_context_sig = ""
 
     try:
         async with client.aio.live.connect(model="gemini-4-live", config=config) as session:
@@ -130,6 +131,34 @@ async def voice_live_ws(websocket: WebSocket, language: str = Query("en-US")):
                     msg_type = data.get("type")
                     if msg_type == "context":
                         current_context = DashboardContext(**data.get("context", {}))
+                        sig = json.dumps(
+                            {
+                                "id": current_context.dashboard_id,
+                                "filters": current_context.active_filters,
+                                "avail": current_context.available_filters,
+                                "metrics": current_context.visible_metrics,
+                            },
+                            sort_keys=True,
+                        )
+                        if sig != last_context_sig:
+                            last_context_sig = sig
+                            ctx_text = (
+                                f"[Live Dashboard Context Update] "
+                                f"Page: {current_context.dashboard_id} ({current_context.dashboard_name}) | "
+                                f"Active Filters: {json.dumps(current_context.active_filters)} | "
+                                f"Available Filters: {json.dumps(current_context.available_filters)} | "
+                                f"Visible KPIs: {json.dumps(current_context.visible_metrics)} | "
+                                f"Available Pages: {json.dumps(current_context.available_pages)}"
+                            )
+                            with contextlib.suppress(Exception):
+                                if hasattr(session, "send_client_content"):
+                                    await session.send_client_content(
+                                        turns=types.Content(
+                                            role="user",
+                                            parts=[types.Part(text=ctx_text)],
+                                        ),
+                                        turn_complete=False,
+                                    )
                     elif msg_type == "audio":
                         pcm = base64.b64decode(data["data"])
                         await session.send_realtime_input(

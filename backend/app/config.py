@@ -9,11 +9,11 @@ from dotenv import load_dotenv
 _BACKEND_ENV = Path(__file__).resolve().parents[1] / ".env"
 _ROOT_ENV = Path(__file__).resolve().parents[2] / ".env"
 if _BACKEND_ENV.exists():
-    load_dotenv(dotenv_path=_BACKEND_ENV)
+    load_dotenv(dotenv_path=_BACKEND_ENV, override=True)
 elif _ROOT_ENV.exists():
-    load_dotenv(dotenv_path=_ROOT_ENV)
+    load_dotenv(dotenv_path=_ROOT_ENV, override=True)
 else:
-    load_dotenv()
+    load_dotenv(override=True)
 
 
 def _split_csv(val: str) -> list[str]:

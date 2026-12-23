@@ -15,6 +15,7 @@ class DashboardContext(BaseModel):
     available_pages: list[str] = Field(default_factory=lambda: ["overview", "data"])
     selected_metric: str | None = None
     selected_chart: dict[str, Any] | None = None
+    visible_metrics: dict[str, Any] = Field(default_factory=dict)
 
 
 class ChatRequest(BaseModel):

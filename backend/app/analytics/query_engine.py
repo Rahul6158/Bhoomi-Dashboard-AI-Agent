@@ -23,7 +23,13 @@ def parse_iso_date(val: Any) -> datetime | None:
     try:
         return datetime.fromisoformat(s.replace("Z", "+00:00"))
     except ValueError:
-        return None
+        pass
+    for fmt in ("%Y-%m-%d", "%d-%b-%y", "%d-%b-%Y", "%d/%m/%Y", "%m/%d/%Y"):
+        try:
+            return datetime.strptime(s, fmt)
+        except ValueError:
+            continue
+    return None
 
 
 def parse_duration_minutes(val: Any) -> float:
