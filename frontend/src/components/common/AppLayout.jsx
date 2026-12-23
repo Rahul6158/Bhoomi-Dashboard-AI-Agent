@@ -195,7 +195,7 @@ export function AppLayout() {
 
     const labels = actions.map((a) => a.label || a.type).filter(Boolean);
     if (labels.length > 0) {
-      showActionSpotlight(`Bhoomi: ${labels.join(' · ')}`);
+      showActionSpotlight(`Civit: ${labels.join(' · ')}`);
     }
 
     const pageRoutes = {

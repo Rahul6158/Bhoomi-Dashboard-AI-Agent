@@ -218,6 +218,20 @@ class BackendProductionTests(unittest.TestCase):
         self.assertEqual(actions[-1].type, "focus_section")
         self.assertTrue(actions[-1].payload["show_files"])
 
+        walkthrough = execute_tool(
+            "give_dashboard_walkthrough",
+            {"section": "full"},
+            ctx,
+            actions,
+            charts,
+            confs,
+            provider=provider,
+        )
+        self.assertEqual(walkthrough["walkthrough_scope"], "full")
+        self.assertIn("kpis", walkthrough["blueprint"])
+        self.assertIn("charts_and_sections", walkthrough["blueprint"])
+        self.assertEqual(actions[-1].type, "focus_section")
+
 
 if __name__ == "__main__":
     unittest.main()

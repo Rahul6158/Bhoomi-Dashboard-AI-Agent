@@ -130,7 +130,7 @@ export function AssistantPanel({ context, onExecuteActions, onDataMutated }) {
     {
       id: 'welcome',
       role: 'assistant',
-      text: "Hi Saran! I'm Bhoomi, your friendly dashboard assistant. Ask me anything about your scrutiny metrics, trends, or team performance — or just tell me to filter, switch views, or update a record!",
+      text: "Hi Saran! I'm Civit, your friendly dashboard assistant. Ask me anything about your scrutiny metrics, trends, or team performance — or just tell me to filter, switch views, or update a record!",
     },
   ]);
   const [input, setInput] = useState('');
@@ -541,7 +541,7 @@ export function AssistantPanel({ context, onExecuteActions, onDataMutated }) {
                 : 'Mute microphone'
               : listeningDictation
                 ? 'Stop listening'
-                : 'Speak a query to Bhoomi'
+                : 'Speak a query to Civit'
           }
         >
           {micMuted || listeningDictation ? <MicOff size={20} /> : <Mic size={20} />}
@@ -552,7 +552,7 @@ export function AssistantPanel({ context, onExecuteActions, onDataMutated }) {
           onClick={() => setIsOpen((v) => !v)}
         >
           <Bot size={18} />
-          <span>{isOpen ? 'Hide Bhoomi' : 'Ask Bhoomi'}</span>
+          <span>{isOpen ? 'Hide Civit' : 'Ask Civit'}</span>
         </button>
       </div>
 
@@ -564,7 +564,7 @@ export function AssistantPanel({ context, onExecuteActions, onDataMutated }) {
                 <Bot size={18} />
               </div>
               <div style={{ minWidth: 0 }}>
-                <div className="assistant-title">Bhoomi Assistant</div>
+                <div className="assistant-title">Civit Assistant</div>
                 <div className="assistant-subtitle">
                   {liveStatus || `Scope: ${scopePermit} · ${scopeTeam}`}
                 </div>
@@ -601,7 +601,7 @@ export function AssistantPanel({ context, onExecuteActions, onDataMutated }) {
                   if (autoSpeak) window.speechSynthesis?.cancel();
                   setAutoSpeak(!autoSpeak);
                 }}
-                title={autoSpeak ? 'Mute Bhoomi voice' : 'Unmute Bhoomi voice'}
+                title={autoSpeak ? 'Mute Civit voice' : 'Unmute Civit voice'}
               >
                 {autoSpeak ? <Volume2 size={16} /> : <VolumeX size={16} />}
               </button>
@@ -691,7 +691,7 @@ export function AssistantPanel({ context, onExecuteActions, onDataMutated }) {
             ))}
             {loading && (
               <div className="msg assistant">
-                <div className="msg-bubble typing">Bhoomi is checking the data...</div>
+                <div className="msg-bubble typing">Civit is checking the data...</div>
               </div>
             )}
             <div ref={endRef} />
@@ -725,7 +725,7 @@ export function AssistantPanel({ context, onExecuteActions, onDataMutated }) {
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="Ask Bhoomi anything (e.g. Filter to Layout)..."
+              placeholder="Ask Civit anything (e.g. Filter to Layout)..."
             />
             <button type="submit" className="send-btn" disabled={loading || !input.trim()}>
               <Send size={16} />

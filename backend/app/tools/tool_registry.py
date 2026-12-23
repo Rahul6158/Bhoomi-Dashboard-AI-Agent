@@ -54,8 +54,18 @@ METRIC_DEFINITIONS: dict[str, dict[str, str]] = {
     },
     "sla_compliance": {
         "label": "SLA Compliance (%)",
-        "meaning": "Percentage of resolved files completed within the target Service Level Agreement threshold (2 hours).",
-        "formula": "(Resolved files within 2 hours / Eligible resolved files) × 100",
+        "meaning": "Combined time-weighted SLA across two windows (using the longer duration per file): Scrutiny Turnaround SLA (File Sent to Scrutiny -> Resolution End) and Issue Resolution SLA (Issue Resolving Start -> End Date/Time). Completing files within 2 hours scores 100%, while delays over 8 hours reduce SLA.",
+        "formula": "Time-weighted SLA score across eligible resolved files (2h target threshold, 8h breach penalty).",
+    },
+    "scrutiny_sla": {
+        "label": "Scrutiny Turnaround SLA (%)",
+        "meaning": "SLA compliance measured from File Sent to Scrutiny Date/Time until Resolution End.",
+        "formula": "Time-weighted SLA % for the File Sent -> Resolution End window.",
+    },
+    "resolution_sla": {
+        "label": "Issue Resolution SLA (%)",
+        "meaning": "SLA compliance measured from Issue Resolving Start Date/Time to End Date/Time.",
+        "formula": "Time-weighted SLA % for the Issue Start -> End window.",
     },
     "sla_breached": {
         "label": "SLA Breached Count",
@@ -71,6 +81,59 @@ METRIC_DEFINITIONS: dict[str, dict[str, str]] = {
         "label": "Total Resubmissions",
         "meaning": "Total number of times files were resubmitted for scrutiny support.",
         "formula": "Sum of File Resubmission Count across filtered records.",
+    },
+}
+
+DASHBOARD_BLUEPRINT: dict[str, Any] = {
+    "top_filters": {
+        "date_presets": [
+            "All Time", "Today", "Yesterday", "Last 7 Days", "Last 30 Days",
+            "This Month", "Last Month", "Custom Date", "Custom Range", "Custom Date & Time",
+        ],
+        "dropdowns": [
+            "Application Type (APDPMS 1.0, APDPMS2.0)",
+            "Permit Category (Building Permission / BP, Layout Permission / Layout, Occupancy Permission / OC)",
+            "Processing Status (Pending, In Progress, Resolved, On Hold)",
+            "Support Reason (Scrutiny Support Reason)",
+            "Assigned Employee (Supported By)",
+        ],
+        "features": ["Reset button to clear all active filters", "Collapsible mobile Filters toggle"],
+    },
+    "kpis": {
+        "section_id": "kpis",
+        "cards": [
+            "Total Applications (with daily average)",
+            "Completed (Resolved count & completion rate %)",
+            "Pending (Pending count, On Hold count, & total resubmissions)",
+            "In Progress (Active count & Average Resolution Time)",
+            "SLA Compliance (Combined SLA %, breached count, plus Scrutiny Turnaround SLA & Issue Resolution SLA sub-metrics)",
+        ],
+    },
+    "charts_and_sections": {
+        "issues": {
+            "title": "Scrutiny Support Issues",
+            "tabs": ["Monthly (Issue-Wise Monthly Matrix with >100 High / >30 Medium severity dots)", "Chart (Interactive bar chart)", "Summary"],
+            "features": ["Click any monthly cell or count to open the Issue Files Modal", "Click any bar in Chart view to open the Issue Drill-Down Modal (yearly/monthly trend & permit breakdown)", "Period selector (Last 3 Months / Year) & Section Date Control"],
+        },
+        "proposals": {
+            "title": "Proposal Category Distribution",
+            "tabs": ["Monthly", "Chart", "Summary"],
+            "features": ["Click any proposal category to open its monthly trend & permit cross-filter modal"],
+        },
+        "permits": {
+            "title": "Permit Category Distribution",
+            "tabs": ["Monthly", "Chart (Donut visualization)", "Summary"],
+            "features": ["Click any permit category to open its top issues & proposal breakdown modal"],
+        },
+        "employees": {
+            "title": "Employee Performance",
+            "tabs": ["Monthly", "Chart", "Summary"],
+            "features": ["Toggle between Supported By and Assigned To", "Click any employee to open their individual performance modal (handled, resolved, pending, avg resolution time, SLA %)"],
+        },
+        "tracking": {
+            "title": "File-Wise Tracking",
+            "features": ["Search by File No./Ticket No.", "Filter by Status & Permit Type", "Expandable file history rows", "Click any File No. to open full Ticket Details (/tickets/:recordId)"],
+        },
     },
 }
 
@@ -357,6 +420,21 @@ TOOL_DECLARATIONS: list[dict[str, Any]] = [
                     "type": "boolean",
                     "description": "If true and issue_name is given, opens the files modal for that issue.",
                 },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "name": "give_dashboard_walkthrough",
+        "description": "Provide a guided walkthrough of the APDPMS Scrutiny Dashboard (or a specific section), highlighting it on screen and returning all KPIs, charts, filters, and interactive features with live numbers.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "section": {
+                    "type": "string",
+                    "enum": ["full", "filters", "kpis", "issues", "proposals", "permits", "employees", "tracking"],
+                    "description": "Section to walk through ('full' for a complete dashboard tour).",
+                }
             },
         },
     },
@@ -757,6 +835,34 @@ def execute_tool(
 
         sheet_store.add_audit_log(name, 2, args, "executed")
         return res
+
+    if name == "give_dashboard_walkthrough":
+        sec = str(args.get("section") or "full").strip().lower()
+        if context.dashboard_id != "overview":
+            collected_actions.append(
+                UIAction(type="navigate_to_page", payload={"page": "overview"}, label="Open overview")
+            )
+        focus_target = "kpis" if sec in ("full", "filters") else sec
+        collected_actions.append(
+            UIAction(
+                type="focus_section",
+                payload={"section": focus_target, "tab": "chart" if focus_target in ("issues", "proposals", "permits", "employees") else None},
+                label=f"Walkthrough: {sec}",
+            )
+        )
+        live_metrics = provider.query_metrics(
+            filters=_merged_filters(context, None),
+            date_range=active_range,
+        )
+        sheet_store.add_audit_log(name, 2, {"section": sec}, "executed")
+        return {
+            "walkthrough_scope": sec,
+            "blueprint": DASHBOARD_BLUEPRINT,
+            "live_metrics": live_metrics,
+            "visible_metrics": context.visible_metrics,
+            "active_filters": context.active_filters,
+            "available_pages": context.available_pages,
+        }
 
     # Level-2 Frontend UI Actions
     if name == "apply_filter":

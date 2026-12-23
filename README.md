@@ -76,6 +76,7 @@ npm run build
 
 ## Documentation
 
+- [AI Agent Complete A-to-Z Documentation](docs/AI_AGENT_DOCUMENTATION.md)
 - [Backend Guide](docs/backend-guide.md)
 - [Architecture](docs/architecture.md)
 - [Project Documentation](docs/PROJECT_DOCUMENTATION.md)
