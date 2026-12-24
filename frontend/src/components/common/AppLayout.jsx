@@ -260,12 +260,9 @@ export function AppLayout() {
     }
 
     if (deferred.length > 0) {
-      const recentlyNavigated = navigated || Date.now() - lastNavTimeRef.current < 500;
+      const recentlyNavigated = navigated || Date.now() - lastNavTimeRef.current < 250;
       if (recentlyNavigated) {
         window.__bhoomiPendingActions = [...(window.__bhoomiPendingActions || []), ...deferred];
-        setTimeout(() => {
-          window.dispatchEvent(new CustomEvent('bhoomi:ui-actions', { detail: deferred }));
-        }, 160);
       } else {
         window.dispatchEvent(new CustomEvent('bhoomi:ui-actions', { detail: deferred }));
       }

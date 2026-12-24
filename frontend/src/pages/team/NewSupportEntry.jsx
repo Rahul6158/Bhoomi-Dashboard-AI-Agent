@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { Save, RotateCcw, Clock, AlertCircle, GitBranch } from 'lucide-react';
 import { api } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
@@ -39,40 +40,38 @@ const INITIAL_FORM = {
   endTime: '',
 };
 
+const DRAFT_STORAGE_KEY = 'civit_new_entry_draft';
+
+function loadSavedDraft(defaultSupportedBy) {
+  try {
+    const raw = sessionStorage.getItem(DRAFT_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        return { ...INITIAL_FORM, supportedBy: defaultSupportedBy, ...parsed };
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return { ...INITIAL_FORM, supportedBy: defaultSupportedBy };
+}
+
 export function NewSupportEntry() {
   const { user, dropdowns } = useAuth();
   const toast = useToast();
+  const navigate = useNavigate();
+  const formRef = useRef(null);
 
-  const [form, setForm] = useState(() => ({
-    ...INITIAL_FORM,
-    supportedBy: user?.name || '',
-  }));
+  const [form, setForm] = useState(() => loadSavedDraft(user?.name || ''));
   const [customProposalCategory, setCustomProposalCategory] = useState('');
   const [customSupportReason, setCustomSupportReason] = useState('');
   const [clientRequestId, setClientRequestId] = useState(makeClientRequestId);
   const [submitting, setSubmitting] = useState(false);
   const [errors, setErrors] = useState({});
   const [matchedFile, setMatchedFile] = useState(null);
-
-  useEffect(() => {
-    const q = form.fileNo.trim();
-    if (q.length < 5) {
-      setMatchedFile(null);
-      return undefined;
-    }
-    const timer = setTimeout(async () => {
-      try {
-        const res = await api.searchTicket({ fileNo: q, groupByFile: true, page: 1, pageSize: 5 });
-        const exact = (res?.items || []).find(
-          (item) => String(item.fileNo || '').trim().toLowerCase() === q.toLowerCase()
-        );
-        setMatchedFile(exact || null);
-      } catch {
-        setMatchedFile(null);
-      }
-    }, 450);
-    return () => clearTimeout(timer);
-  }, [form.fileNo]);
+  const [highlightedFields, setHighlightedFields] = useState({});
+  const [openDropdown, setOpenDropdown] = useState(null);
 
   const options = dropdowns?.options || {};
   const employees = dropdowns?.employees || [];
@@ -96,6 +95,196 @@ export function NewSupportEntry() {
     const base = options['Scrutiny Support Reason'] || [];
     return base.some((o) => String(o).toLowerCase() === 'others') ? base : [...base, 'Others'];
   }, [options]);
+
+  const latestDropdownsRef = useRef({ options, employees, proposalCategoryOptions, supportReasonOptions });
+  latestDropdownsRef.current = { options, employees, proposalCategoryOptions, supportReasonOptions };
+
+  // Persist draft in sessionStorage until submitted or abandoned
+  useEffect(() => {
+    try {
+      const hasData = Object.entries(form).some(([k, v]) => {
+        if (k === 'startDate' || k === 'supportedBy') return false;
+        return String(v || '').trim() !== '';
+      });
+      if (hasData) {
+        sessionStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(form));
+      } else {
+        sessionStorage.removeItem(DRAFT_STORAGE_KEY);
+      }
+    } catch {
+      // ignore storage errors
+    }
+
+    const timer = setTimeout(() => {
+      const filledSummary = Object.fromEntries(
+        Object.entries(form).filter(([, v]) => String(v ?? '').trim() !== '')
+      );
+      window.dispatchEvent(
+        new CustomEvent('bhoomi:context-sync', {
+          detail: {
+            dashboard_id: 'new',
+            visible_metrics: {
+              entry_draft: filledSummary,
+              form_options: {
+                permitType: options['Permit Type'] || ['BP', 'Layout', 'OC'],
+                application: options['Application'] || [],
+                proposalCategory: proposalCategoryOptions,
+                supportReason: supportReasonOptions,
+                supportedBy: supportedByOptions,
+                fileStatus: options['File Status'] || ['Pending', 'In Progress', 'Resolved', 'On Hold'],
+              },
+            },
+          },
+        })
+      );
+    }, 120);
+    return () => clearTimeout(timer);
+  }, [form, options, proposalCategoryOptions, supportReasonOptions, supportedByOptions]);
+
+  useEffect(() => {
+    const normalizePrefill = (payload) => {
+      const next = { ...payload };
+      const {
+        options: opts,
+        employees: emps,
+        proposalCategoryOptions: propOpts,
+        supportReasonOptions: reasonOpts,
+      } = latestDropdownsRef.current;
+
+      const compact = (v) => String(v || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+      const matchFrom = (val, list) => {
+        const s = String(val || '').trim();
+        if (!s || !Array.isArray(list) || list.length === 0) return s;
+        const exact = list.find((o) => String(o).toLowerCase() === s.toLowerCase());
+        if (exact) return exact;
+        const cs = compact(s);
+        const normExact = list.find((o) => compact(o) === cs);
+        if (normExact) return normExact;
+        const partial = list.find(
+          (o) => compact(o).includes(cs) || (cs.length >= 2 && cs.includes(compact(o)))
+        );
+        return partial || s;
+      };
+
+      if (next.permitType) {
+        const permitList = opts['Permit Type'] || ['BP', 'Layout', 'OC'];
+        const cs = compact(next.permitType);
+        const permitGroups = [
+          ['bp', 'building', 'buildingpermission', 'buildingpermit'],
+          ['layout', 'lp', 'layoutpermission', 'layoutapproval'],
+          ['oc', 'occupancy', 'occupancypermission', 'occupancycertificate'],
+        ];
+        const matchedGroup = permitGroups.find((grp) => grp.some((syn) => cs === syn || cs.includes(syn) || syn.includes(cs)));
+        if (matchedGroup) {
+          const fromList = permitList.find((opt) => {
+            const co = compact(opt);
+            return matchedGroup.some((syn) => co === syn || co.includes(syn));
+          });
+          next.permitType = fromList || matchFrom(next.permitType, permitList);
+        } else {
+          next.permitType = matchFrom(next.permitType, permitList);
+        }
+      }
+      if (next.application) next.application = matchFrom(next.application, opts['Application'] || []);
+      if (next.proposalCategory) next.proposalCategory = matchFrom(next.proposalCategory, propOpts);
+      if (next.fileStatus) next.fileStatus = matchFrom(next.fileStatus, opts['File Status'] || ['Pending', 'In Progress', 'Resolved', 'On Hold']);
+      if (next.supportReason) next.supportReason = matchFrom(next.supportReason, reasonOpts);
+      if (next.supportedBy) {
+        const empNames = (emps || []).map((e) => (typeof e === 'string' ? e : e?.name)).filter(Boolean);
+        next.supportedBy = matchFrom(next.supportedBy, empNames);
+      }
+      if (next.assignedTo) {
+        const empNames = (emps || []).map((e) => (typeof e === 'string' ? e : e?.name)).filter(Boolean);
+        next.assignedTo = matchFrom(next.assignedTo, empNames);
+      }
+      return next;
+    };
+
+    const applyActions = (actions) => {
+      if (!Array.isArray(actions)) return;
+      for (const act of actions) {
+        if (act.type === 'prefill_new_entry' && act.payload) {
+          const { focusField, ...rawFields } = act.payload;
+          const normalized = normalizePrefill(rawFields);
+          const keys = Object.keys(normalized);
+          if (keys.length > 0) {
+            setForm((prev) => ({ ...prev, ...normalized }));
+            const hl = {};
+            keys.forEach((k) => { hl[k] = true; });
+            setHighlightedFields(hl);
+            setTimeout(() => setHighlightedFields({}), 2600);
+            toast.info(`Civit filled ${keys.length} field${keys.length > 1 ? 's' : ''} in the form.`);
+          }
+          if (focusField) {
+            setHighlightedFields((prev) => ({ ...prev, [focusField]: true }));
+            setOpenDropdown(focusField);
+          } else if (keys.length > 0) {
+            setOpenDropdown(null);
+            window.dispatchEvent(new CustomEvent('civit:close-dropdowns'));
+          }
+        } else if (act.type === 'open_form_dropdown' && act.payload?.field) {
+          const fld = act.payload.field;
+          setHighlightedFields((prev) => ({ ...prev, [fld]: true }));
+          setOpenDropdown(fld);
+        } else if (act.type === 'close_form_dropdown') {
+          setOpenDropdown(null);
+          window.dispatchEvent(new CustomEvent('civit:close-dropdowns'));
+        } else if (act.type === 'submit_new_entry') {
+          setTimeout(() => {
+            formRef.current?.requestSubmit();
+          }, 80);
+        } else if (act.type === 'abandon_new_entry') {
+          try {
+            sessionStorage.removeItem(DRAFT_STORAGE_KEY);
+          } catch {
+            // ignore
+          }
+          setForm({ ...INITIAL_FORM, supportedBy: user?.name || '' });
+          setCustomProposalCategory('');
+          setCustomSupportReason('');
+          setErrors({});
+          setMatchedFile(null);
+          setClientRequestId(makeClientRequestId());
+          toast.info('Civit cleared the New Entry draft.');
+        }
+      }
+    };
+
+    if (Array.isArray(window.__bhoomiPendingActions) && window.__bhoomiPendingActions.length > 0) {
+      const remaining = [];
+      const mine = [];
+      for (const a of window.__bhoomiPendingActions) {
+        if (['prefill_new_entry', 'open_form_dropdown', 'close_form_dropdown', 'submit_new_entry', 'abandon_new_entry'].includes(a.type)) mine.push(a);
+        else remaining.push(a);
+      }
+      window.__bhoomiPendingActions = remaining;
+      if (mine.length > 0) applyActions(mine);
+    }
+
+    const onUiActions = (e) => applyActions(e.detail);
+    window.addEventListener('bhoomi:ui-actions', onUiActions);
+    return () => window.removeEventListener('bhoomi:ui-actions', onUiActions);
+  }, [toast, user?.name]);
+
+  useEffect(() => {
+    const q = form.fileNo.trim();
+    if (q.length < 5) {
+      setMatchedFile(null);
+      return undefined;
+    }
+    const timer = setTimeout(async () => {
+      try {
+        const res = await api.searchTicket({ fileNo: q, groupByFile: true, page: 1, pageSize: 5 });
+        const exact = (res?.items || []).find(
+          (item) => String(item.fileNo || '').trim().toLowerCase() === q.toLowerCase()
+        );
+        setMatchedFile(exact || null);
+      } catch {
+        setMatchedFile(null);
+      }
+    }, 450);
+    return () => clearTimeout(timer);
+  }, [form.fileNo]);
 
   const slaPreview = useMemo(
     () =>
@@ -191,6 +380,12 @@ export function NewSupportEntry() {
       );
       toast.success(`Support entry created (${created.recordId}).`);
       handleReset();
+      window.dispatchEvent(new CustomEvent('bhoomi:data-mutated'));
+      if (created?.recordId) {
+        navigate(`/tickets/${encodeURIComponent(created.recordId)}`);
+      } else {
+        navigate('/data');
+      }
     } catch (err) {
       toast.error(err.message || 'Failed to submit support entry.');
     } finally {
@@ -199,6 +394,11 @@ export function NewSupportEntry() {
   };
 
   const handleReset = () => {
+    try {
+      sessionStorage.removeItem(DRAFT_STORAGE_KEY);
+    } catch {
+      // ignore storage errors
+    }
     setForm({ ...INITIAL_FORM, supportedBy: user?.name || '' });
     setCustomProposalCategory('');
     setCustomSupportReason('');
@@ -221,18 +421,20 @@ export function NewSupportEntry() {
   };
 
   const inputCls = (field, isEmpty = false) =>
-    `w-full rounded-lg border px-3 py-2 text-sm font-normal transition-colors placeholder:font-normal placeholder:text-slate-400 focus:outline-none focus:bg-white focus:ring-2 focus:ring-slate-900/10 focus:border-slate-900 ${
+    `w-full rounded-lg border px-3 py-2 text-sm font-normal transition-all duration-300 placeholder:font-normal placeholder:text-slate-400 focus:outline-none focus:bg-white focus:ring-2 focus:ring-slate-900/10 focus:border-slate-900 ${
       isEmpty ? 'text-slate-400' : 'text-[#141414]'
     } ${
       errors[field]
         ? 'border-red-400 bg-red-50/40'
-        : 'border-slate-200 bg-white hover:border-slate-300'
+        : highlightedFields[field]
+          ? 'border-blue-500 bg-blue-50/40 ring-2 ring-blue-500/30'
+          : 'border-slate-200 bg-white hover:border-slate-300'
     }`;
 
   const labelCls = 'block text-xs font-semibold tracking-tight text-slate-700 mb-1.5 truncate';
 
   return (
-    <form onSubmit={handleSubmit} className="flex-1 flex flex-col justify-between bg-white rounded-2xl border border-[#DFD6C5] p-5 sm:p-6 shadow-xs gap-4">
+    <form ref={formRef} onSubmit={handleSubmit} className="flex-1 flex flex-col justify-between bg-white rounded-2xl border border-[#DFD6C5] p-5 sm:p-6 shadow-xs gap-4">
       {matchedFile && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-indigo-200 bg-indigo-50/70 px-4 py-2.5 text-xs text-indigo-950">
           <div className="flex items-center gap-2">
@@ -292,6 +494,9 @@ export function NewSupportEntry() {
             options={options['Permit Type'] || []}
             placeholder="Choose permit type"
             hasError={Boolean(errors.permitType)}
+            highlighted={Boolean(highlightedFields.permitType)}
+            forceOpen={openDropdown === 'permitType'}
+            onClose={() => setOpenDropdown((cur) => (cur === 'permitType' ? null : cur))}
           />
         </div>
 
@@ -306,6 +511,9 @@ export function NewSupportEntry() {
             options={options['Application'] || []}
             placeholder="Choose application"
             hasError={Boolean(errors.application)}
+            highlighted={Boolean(highlightedFields.application)}
+            forceOpen={openDropdown === 'application'}
+            onClose={() => setOpenDropdown((cur) => (cur === 'application' ? null : cur))}
           />
         </div>
 
@@ -320,6 +528,9 @@ export function NewSupportEntry() {
             options={proposalCategoryOptions}
             placeholder="Choose proposal category"
             hasError={Boolean(errors.proposalCategory)}
+            highlighted={Boolean(highlightedFields.proposalCategory)}
+            forceOpen={openDropdown === 'proposalCategory'}
+            onClose={() => setOpenDropdown((cur) => (cur === 'proposalCategory' ? null : cur))}
           />
           {form.proposalCategory === 'Others' && (
             <input
@@ -374,6 +585,9 @@ export function NewSupportEntry() {
             placeholder="Choose support employee"
             hasError={Boolean(errors.supportedBy)}
             allowEmpty={canSelectAnyEmployee}
+            highlighted={Boolean(highlightedFields.supportedBy)}
+            forceOpen={openDropdown === 'supportedBy'}
+            onClose={() => setOpenDropdown((cur) => (cur === 'supportedBy' ? null : cur))}
           />
         </div>
 
@@ -384,6 +598,9 @@ export function NewSupportEntry() {
             onChange={(val) => handleChange('assignedTo', val)}
             options={employees.map((emp) => (typeof emp === 'string' ? emp : emp?.name)).filter(Boolean)}
             placeholder="Choose assigned owner"
+            highlighted={Boolean(highlightedFields.assignedTo)}
+            forceOpen={openDropdown === 'assignedTo'}
+            onClose={() => setOpenDropdown((cur) => (cur === 'assignedTo' ? null : cur))}
           />
         </div>
 
@@ -398,6 +615,9 @@ export function NewSupportEntry() {
             options={supportReasonOptions}
             placeholder="Choose support reason"
             hasError={Boolean(errors.supportReason)}
+            highlighted={Boolean(highlightedFields.supportReason)}
+            forceOpen={openDropdown === 'supportReason'}
+            onClose={() => setOpenDropdown((cur) => (cur === 'supportReason' ? null : cur))}
           />
           {form.supportReason === 'Others' && (
             <input
@@ -425,6 +645,9 @@ export function NewSupportEntry() {
             options={options['File Status'] || ['Pending', 'In Progress', 'Resolved', 'On Hold']}
             placeholder="Choose file status"
             hasError={Boolean(errors.fileStatus)}
+            highlighted={Boolean(highlightedFields.fileStatus)}
+            forceOpen={openDropdown === 'fileStatus'}
+            onClose={() => setOpenDropdown((cur) => (cur === 'fileStatus' ? null : cur))}
           />
         </div>
 

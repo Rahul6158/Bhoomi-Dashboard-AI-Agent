@@ -314,5 +314,17 @@ class GoogleSheetsProvider(DashboardDataProvider):
             value=value,
         )
 
+    def update_fields(
+        self, record_ref: dict[str, Any], fields: dict[str, Any]
+    ) -> dict[str, Any]:
+        return sheet_store.update_row_in_sheet(
+            sheet_name=record_ref.get("_sheet", "Sheet1"),
+            row_index=int(record_ref["_row"]),
+            fields=fields,
+        )
+
+    def create_record(self, fields: dict[str, Any]) -> dict[str, Any]:
+        return sheet_store.append_row_to_sheet(fields=fields)
+
 
 default_provider = GoogleSheetsProvider()

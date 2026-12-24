@@ -51,3 +51,17 @@ class DashboardDataProvider(ABC):
         self, record_ref: dict[str, Any], column: str, value: Any
     ) -> dict[str, Any]:
         """Persist a confirmed Level-3 field update."""
+
+    def update_fields(
+        self, record_ref: dict[str, Any], fields: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Persist multiple confirmed Level-3 field updates on a record."""
+        for col, val in fields.items():
+            res = self.update_record(record_ref, col, val)
+            if not res.get("ok"):
+                return res
+        return {"ok": True, "updated": True, "columns": list(fields.keys())}
+
+    def create_record(self, fields: dict[str, Any]) -> dict[str, Any]:
+        """Persist a confirmed Level-3 new record creation."""
+        return {"ok": False, "error": "Record creation is not supported by this provider."}

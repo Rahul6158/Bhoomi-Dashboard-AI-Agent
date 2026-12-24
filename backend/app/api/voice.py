@@ -59,33 +59,51 @@ async def voice_live_ws(websocket: WebSocket, language: str = Query("en-US")):
 
     current_context = DashboardContext()
     last_context_sig = ""
+    is_model_speaking = False
+    pending_ctx_text: str | None = None
 
     try:
         async with client.aio.live.connect(model="gemini-4-live", config=config) as session:
             await websocket.send_json({"type": "ready"})
 
             async def receive_from_gemini():
+                nonlocal is_model_speaking, pending_ctx_text
                 while True:
                     async for msg in session.receive():
                         sc = msg.server_content
                         if sc:
                             if sc.interrupted:
+                                is_model_speaking = False
                                 await websocket.send_json({"type": "interrupted"})
                             if sc.input_transcription and sc.input_transcription.text:
                                 await websocket.send_json(
                                     {"type": "input_transcript", "text": sc.input_transcription.text}
                                 )
                             if sc.output_transcription and sc.output_transcription.text:
+                                is_model_speaking = True
                                 await websocket.send_json(
                                     {"type": "output_transcript", "text": sc.output_transcription.text}
                                 )
-                            if sc.turn_complete:
-                                await websocket.send_json({"type": "turn_complete"})
                             if sc.model_turn and sc.model_turn.parts:
                                 for part in sc.model_turn.parts:
                                     if part.inline_data and part.inline_data.data:
+                                        is_model_speaking = True
                                         b64 = base64.b64encode(part.inline_data.data).decode("ascii")
                                         await websocket.send_json({"type": "audio", "data": b64})
+                            if sc.turn_complete:
+                                is_model_speaking = False
+                                await websocket.send_json({"type": "turn_complete"})
+                                if pending_ctx_text and hasattr(session, "send_client_content"):
+                                    to_send = pending_ctx_text
+                                    pending_ctx_text = None
+                                    with contextlib.suppress(Exception):
+                                        await session.send_client_content(
+                                            turns=types.Content(
+                                                role="user",
+                                                parts=[types.Part(text=to_send)],
+                                            ),
+                                            turn_complete=False,
+                                        )
 
                         if msg.tool_call and msg.tool_call.function_calls:
                             fn_responses = []
@@ -131,12 +149,12 @@ async def voice_live_ws(websocket: WebSocket, language: str = Query("en-US")):
                     msg_type = data.get("type")
                     if msg_type == "context":
                         current_context = DashboardContext(**data.get("context", {}))
+                        # Only push context into Gemini Live when page or filters change (never interrupt mid-speech on form keystrokes)
                         sig = json.dumps(
                             {
                                 "id": current_context.dashboard_id,
                                 "filters": current_context.active_filters,
                                 "avail": current_context.available_filters,
-                                "metrics": current_context.visible_metrics,
                             },
                             sort_keys=True,
                         )
@@ -147,18 +165,20 @@ async def voice_live_ws(websocket: WebSocket, language: str = Query("en-US")):
                                 f"Page: {current_context.dashboard_id} ({current_context.dashboard_name}) | "
                                 f"Active Filters: {json.dumps(current_context.active_filters)} | "
                                 f"Available Filters: {json.dumps(current_context.available_filters)} | "
-                                f"Visible KPIs: {json.dumps(current_context.visible_metrics)} | "
                                 f"Available Pages: {json.dumps(current_context.available_pages)}"
                             )
-                            with contextlib.suppress(Exception):
-                                if hasattr(session, "send_client_content"):
-                                    await session.send_client_content(
-                                        turns=types.Content(
-                                            role="user",
-                                            parts=[types.Part(text=ctx_text)],
-                                        ),
-                                        turn_complete=False,
-                                    )
+                            if is_model_speaking:
+                                pending_ctx_text = ctx_text
+                            else:
+                                with contextlib.suppress(Exception):
+                                    if hasattr(session, "send_client_content"):
+                                        await session.send_client_content(
+                                            turns=types.Content(
+                                                role="user",
+                                                parts=[types.Part(text=ctx_text)],
+                                            ),
+                                            turn_complete=False,
+                                        )
                     elif msg_type == "audio":
                         pcm = base64.b64decode(data["data"])
                         await session.send_realtime_input(

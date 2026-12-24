@@ -59,6 +59,10 @@ class MockProvider(DashboardDataProvider):
         record_ref[column] = value
         return {"ok": True}
 
+    def create_record(self, fields: dict[str, Any]) -> dict[str, Any]:
+        self.rows.append(dict(fields))
+        return {"ok": True, "created": True}
+
 
 class BackendProductionTests(unittest.TestCase):
     def test_health_and_request_id(self) -> None:
@@ -113,7 +117,7 @@ class BackendProductionTests(unittest.TestCase):
         )
         self.assertEqual(actions[0].type, "apply_filter")
 
-        # Level 3
+        # Webpage Update Form Pre-fill
         upd = execute_tool(
             "update_record",
             {"identifier": "T-1", "column": "status", "value": "Closed"},
@@ -123,13 +127,10 @@ class BackendProductionTests(unittest.TestCase):
             confs,
             provider=provider,
         )
-        self.assertEqual(upd["status"], "requires_confirmation")
-        conf_id = confs[0].confirmation_id
-
-        res = execute_confirmed_action(conf_id, approved=True)
-        self.assertTrue(res["ok"])
-        self.assertTrue(res["executed"])
-        self.assertEqual(provider.rows[0]["status"], "Closed")
+        self.assertEqual(upd["status"], "opened_editor")
+        self.assertEqual(actions[-2].type, "open_file")
+        self.assertEqual(actions[-1].type, "prefill_ticket_update")
+        self.assertEqual(actions[-1].payload["fileStatus"], "Closed")
 
     def test_dashboard_control_tools(self) -> None:
         provider = MockProvider()
@@ -231,6 +232,37 @@ class BackendProductionTests(unittest.TestCase):
         self.assertIn("kpis", walkthrough["blueprint"])
         self.assertIn("charts_and_sections", walkthrough["blueprint"])
         self.assertEqual(actions[-1].type, "focus_section")
+
+        # Multi-field update_record + create_record webpage form pre-fill
+        multi_upd = execute_tool(
+            "update_record",
+            {"identifier": "T-2", "updates": {"status": "Resolved", "remarks": "Done"}},
+            ctx,
+            actions,
+            charts,
+            confs,
+            provider=provider,
+        )
+        self.assertEqual(multi_upd["status"], "opened_editor")
+        self.assertEqual(actions[-1].type, "prefill_ticket_update")
+        self.assertEqual(actions[-1].payload["fileStatus"], "Resolved")
+        self.assertEqual(actions[-1].payload["remarks"], "Done")
+
+        new_entry = execute_tool(
+            "create_record",
+            {"file_no": "PER/LP/9999/2026", "permit_type": "Layout", "supported_by": "Riya"},
+            ctx,
+            actions,
+            charts,
+            confs,
+            provider=provider,
+        )
+        self.assertEqual(new_entry["status"], "opened_form")
+        self.assertEqual(actions[-2].type, "navigate_to_page")
+        self.assertEqual(actions[-2].payload["page"], "new")
+        self.assertEqual(actions[-1].type, "prefill_new_entry")
+        self.assertEqual(actions[-1].payload["fileNo"], "PER/LP/9999/2026")
+        self.assertEqual(actions[-1].payload["permitType"], "Layout")
 
 
 if __name__ == "__main__":

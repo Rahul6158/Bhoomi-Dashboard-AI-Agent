@@ -148,9 +148,12 @@ export function AssistantPanel({ context, onExecuteActions, onDataMutated }) {
 
   const wsRef = useRef(null);
   const audioCtxRef = useRef(null);
+  const playCtxRef = useRef(null);
   const micStreamRef = useRef(null);
   const processorRef = useRef(null);
   const nextPlayTimeRef = useRef(0);
+  const activeAudioSourcesRef = useRef([]);
+  const liveConnectingRef = useRef(false);
   const micMutedRef = useRef(false);
   const recognitionRef = useRef(null);
   const voicesRef = useRef([]);
@@ -178,11 +181,15 @@ export function AssistantPanel({ context, onExecuteActions, onDataMutated }) {
   }, [messages, loading, isOpen]);
 
   useEffect(() => {
-    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(
-        JSON.stringify({ type: 'context', context: { ...context, language } })
-      );
-    }
+    if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return undefined;
+    const timer = setTimeout(() => {
+      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+        wsRef.current.send(
+          JSON.stringify({ type: 'context', context: { ...context, language } })
+        );
+      }
+    }, 150);
+    return () => clearTimeout(timer);
   }, [context, language]);
 
   const speakText = (text) => {
@@ -407,7 +414,21 @@ export function AssistantPanel({ context, onExecuteActions, onDataMutated }) {
     }
   };
 
+  const clearActiveAudioSources = () => {
+    for (const src of activeAudioSourcesRef.current) {
+      try {
+        src.stop();
+        src.disconnect();
+      } catch {
+        // ignore already-stopped sources
+      }
+    }
+    activeAudioSourcesRef.current = [];
+  };
+
   const stopLiveVoice = () => {
+    liveConnectingRef.current = false;
+    clearActiveAudioSources();
     processorRef.current?.disconnect();
     processorRef.current = null;
     micStreamRef.current?.getTracks().forEach((t) => t.stop());
@@ -416,6 +437,8 @@ export function AssistantPanel({ context, onExecuteActions, onDataMutated }) {
     wsRef.current = null;
     audioCtxRef.current?.close();
     audioCtxRef.current = null;
+    playCtxRef.current?.close();
+    playCtxRef.current = null;
     micMutedRef.current = false;
     setMicMuted(false);
     setLiveConnected(false);
@@ -423,10 +446,12 @@ export function AssistantPanel({ context, onExecuteActions, onDataMutated }) {
   };
 
   const toggleLiveVoice = async () => {
-    if (liveConnected) {
+    if (liveConnected || liveConnectingRef.current) {
       stopLiveVoice();
       return;
     }
+    liveConnectingRef.current = true;
+    window.speechSynthesis?.cancel();
     setIsOpen(true);
     try {
       setLiveStatus('Connecting Gemini Live...');
@@ -437,7 +462,9 @@ export function AssistantPanel({ context, onExecuteActions, onDataMutated }) {
 
       const audioCtx = new AudioContext({ sampleRate: 16000 });
       audioCtxRef.current = audioCtx;
-      nextPlayTimeRef.current = audioCtx.currentTime;
+      const playCtx = new AudioContext({ sampleRate: 24000, latencyHint: 'interactive' });
+      playCtxRef.current = playCtx;
+      nextPlayTimeRef.current = playCtx.currentTime;
 
       ws.onopen = () => {
         ws.send(
@@ -448,9 +475,17 @@ export function AssistantPanel({ context, onExecuteActions, onDataMutated }) {
       ws.onmessage = async (event) => {
         const msg = JSON.parse(event.data);
         if (msg.type === 'ready') {
+          liveConnectingRef.current = false;
           setLiveConnected(true);
           setLiveStatus('Live Voice Active — Speak now');
-          const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          const stream = await navigator.mediaDevices.getUserMedia({
+            audio: {
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+              channelCount: 1,
+            },
+          });
           stream.getAudioTracks().forEach((track) => {
             track.enabled = !micMutedRef.current;
           });
@@ -461,24 +496,42 @@ export function AssistantPanel({ context, onExecuteActions, onDataMutated }) {
           processor.onaudioprocess = (e) => {
             if (!micMutedRef.current && ws.readyState === WebSocket.OPEN) {
               const float32 = e.inputBuffer.getChannelData(0);
+              let sumSq = 0;
+              for (let i = 0; i < float32.length; i++) {
+                sumSq += float32[i] * float32[i];
+              }
+              const rms = Math.sqrt(sumSq / float32.length);
+              if (rms < 0.008) return;
               ws.send(JSON.stringify({ type: 'audio', data: float32ToPcm16Base64(float32) }));
             }
           };
           source.connect(processor);
           processor.connect(audioCtx.destination);
-        } else if (msg.type === 'audio' && msg.data && audioCtxRef.current) {
-          const ctx = audioCtxRef.current;
+        } else if (msg.type === 'audio' && msg.data && playCtxRef.current) {
+          window.speechSynthesis?.cancel();
+          const ctx = playCtxRef.current;
+          if (ctx.state === 'suspended') {
+            void ctx.resume();
+          }
           const samples = pcm16Base64ToFloat32(msg.data);
           const buffer = ctx.createBuffer(1, samples.length, 24000);
           buffer.getChannelData(0).set(samples);
           const src = ctx.createBufferSource();
           src.buffer = buffer;
           src.connect(ctx.destination);
-          const startAt = Math.max(ctx.currentTime, nextPlayTimeRef.current);
+          activeAudioSourcesRef.current.push(src);
+          src.onended = () => {
+            activeAudioSourcesRef.current = activeAudioSourcesRef.current.filter((s) => s !== src);
+          };
+          const startAt =
+            nextPlayTimeRef.current > ctx.currentTime + 0.01
+              ? nextPlayTimeRef.current
+              : ctx.currentTime + 0.04;
           src.start(startAt);
           nextPlayTimeRef.current = startAt + buffer.duration;
-        } else if (msg.type === 'interrupted' && audioCtxRef.current) {
-          nextPlayTimeRef.current = audioCtxRef.current.currentTime;
+        } else if (msg.type === 'interrupted' && playCtxRef.current) {
+          clearActiveAudioSources();
+          nextPlayTimeRef.current = playCtxRef.current.currentTime;
           finalizeStreamingMessages();
         } else if (msg.type === 'input_transcript' && msg.text) {
           appendLiveTranscript('user', msg.text);

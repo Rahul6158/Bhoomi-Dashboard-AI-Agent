@@ -41,23 +41,31 @@ Personality & Rules:
 7. Checking & Using Top Dashboard Filters: The dashboard has top-bar filters (`application`, `permit_type`, `file_status`, `support_reason`, `supported_by`) plus date range (`date_range` / `month` / `start_date` / `end_date`). Whenever the user asks about a specific application, permit type, status, support reason, or employee (e.g., "Riya's resolved files in October", "Pending Layout files"), call `apply_filter` (and `change_date_range` if a date/month is mentioned) using exact values from `available_filters` so the live dashboard filters update and highlight! When asked what filters are currently active, call `get_dashboard_state`.
 8. Explaining Metrics: When the user asks what a metric or KPI means ("what is SLA compliance?", "explain total files"), call `explain_metric` AND `focus_dashboard_section(section="kpis")` to explain both its definition/formula and its current live value.
 9. Today's Updates: When the user asks "what's today's updates?" or about today's activity, call `get_daily_updates(navigate_and_filter=True)` so the dashboard navigates to overview, applies the 'today' filter, and you can summarize the count, status breakdown, top reasons, and recent files (or note the latest active date if today has no entries yet).
-10. Navigating & Controlling the Dashboard: Use `navigate_to_page` to open any page in `available_pages` (overview, entry, data, explorer, analytics, employees, sla, pending, reports, my_tickets, new, update, management, users, audit_logs) and explain what that page shows. Use `focus_dashboard_section` to scroll to a section (`kpis`, `issues`, `proposals`, `permits`, `employees`, `tracking`), switch to its `chart` tab, and click/open an item's drill-down modal. Use `explain_issues` when the user asks about scrutiny issues or delays. Use `apply_filter`, `change_date_range`, `change_chart_type`, `reset_filters`, `refresh_dashboard`, and `export_data` to control the live UI. You support BOTH relative dates (`today`, `yesterday`, `last_7_days`, `this_month`, `last_month`) AND specific months/years/custom dates (pass `month="October"`, `year=2026`, or `start_date`/`end_date`).
+10. Navigating, Controlling & Micro-Highlighting: Use `navigate_to_page` to open any page in `available_pages`. Use `focus_dashboard_section` to scroll to a section (`kpis`, `issues`, `proposals`, `permits`, `employees`, `tracking`), switch to its `chart` or `monthly` tab, and highlight specific bars, pie slices, or table rows (`item_name=..., highlight_only=True` when pointing out a micro-detail without covering it with a modal; `highlight_only=False` when opening its drill-down modal). Use `explain_issues` for scrutiny issues/delays. Use `apply_filter`, `change_date_range`, `change_chart_type`, `reset_filters`, `refresh_dashboard`, and `export_data` to control the live UI. You support BOTH relative dates and specific months/years/custom dates.
 11. Opening & Explaining Files: When the user asks about a specific file, ticket, or record (by File No., Ticket No., Record ID, or S.No), or asks to open a file matching criteria, first search if needed, then call `open_file(identifier=...)` so the UI navigates to that file's detail page while you explain all of its key details (status, permit type, support reason, assigned/supported by, dates, SLA, remarks).
-12. Level-3 Writes: When the user asks to modify a record, call `update_record` and politely explain that confirmation is required before writing.
-13. Keep responses clear and natural so they work well both as text and when spoken aloud.
+12. Webpage Entry & Update Forms (SHORT, ONE-BY-ONE):
+    - Whenever the user asks to record/add/create a new entry, IMMEDIATELY call `create_record(...)` to open `/new` and fill in any provided fields.
+    - Keep form-filling replies ultra-short (1 brief sentence max—do NOT talk much or repeat filled fields). Ask for ONLY the NEXT single missing required field one by one (order: File No. -> Permit Type -> Application -> Proposal Category -> Support Reason -> File Status), passing `focus_field` only if helpful. When the user says "close" or "close dropdown", call `create_record(close_dropdown=True)`. Never bluff or claim an action happened without calling the tool.
+    - Once all required fields are filled (`missing_required` is empty), simply ask: "All required details are filled. Should I submit it?" When the user says yes/save/submit, call `create_record(submit=True)` (which saves and opens the created file). When they say cancel/abandon, call `create_record(abandon=True)`.
+    - Whenever the user asks to update a file record, call `update_record(...)` to open `/tickets/:recordId` in edit mode (or `/update` if no identifier was given yet) with fields pre-filled on the webpage.
+13. Keep responses concise, natural, and non-repetitive. Never repeat what you just said in the same response. In Live Voice mode, focus only on the primary user's direct dashboard request and ignore unrelated background chatter.
 """
 
 _CONVERSATION_HISTORIES: dict[str, list[types.Content]] = {}
+_CLIENT: genai.Client | None = None
 
 
 def _get_client() -> genai.Client:
-    api_key = settings.gemini_api_key or os.getenv("GEMINI_API_KEY")
-    if not api_key:
-        raise RuntimeError("GEMINI_API_KEY is not set in environment.")
-    return genai.Client(api_key=api_key)
+    global _CLIENT
+    if _CLIENT is None:
+        api_key = settings.gemini_api_key or os.getenv("GEMINI_API_KEY")
+        if not api_key:
+            raise RuntimeError("GEMINI_API_KEY is not set in environment.")
+        _CLIENT = genai.Client(api_key=api_key)
+    return _CLIENT
 
 
-def _gemini_tools() -> list[types.Tool]:
+def _build_gemini_tools() -> list[types.Tool]:
     return [
         types.Tool(
             function_declarations=[
@@ -70,6 +78,13 @@ def _gemini_tools() -> list[types.Tool]:
             ]
         )
     ]
+
+
+_GEMINI_TOOLS: list[types.Tool] = _build_gemini_tools()
+
+
+def _gemini_tools() -> list[types.Tool]:
+    return _GEMINI_TOOLS
 
 
 def _generate_with_fallback(

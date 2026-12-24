@@ -254,6 +254,7 @@ export function UnifiedDashboard() {
   const [highlightedSection, setHighlightedSection] = useState(null);
   const [highlightedFilters, setHighlightedFilters] = useState(false);
   const [highlightedKpi, setHighlightedKpi] = useState(null);
+  const [highlightedTrackFile, setHighlightedTrackFile] = useState(null);
   const pendingDrilldownRef = useRef(null);
   const [lastSyncedAt, setLastSyncedAt] = useState(() => new Date());
   const [loading, setLoading] = useState(
@@ -556,7 +557,7 @@ export function UnifiedDashboard() {
         } else if (act.type === 'change_chart_type' && act.payload?.chart_type) {
           setTrendMode(act.payload.chart_type === 'bar' ? 'month' : 'day');
         } else if (act.type === 'focus_section' && act.payload?.section) {
-          const { section, tab, item_name: itemName, show_files: showFiles } = act.payload;
+          const { section, tab, item_name: itemName, show_files: showFiles, highlight_only: highlightOnly } = act.payload;
           if (tab && ['monthly', 'summary', 'chart'].includes(tab)) {
             if (section === 'issues') setIssueSectionTab(tab);
             if (section === 'proposals') setProposalSectionTab(tab);
@@ -605,45 +606,72 @@ export function UnifiedDashboard() {
               const issues = charts?.supportReasonDistribution || [];
               const found = issues.find((i) => String(i.name || '').toLowerCase().includes(q));
               if (!charts && !showFiles) {
-                pendingDrilldownRef.current = { section, itemName, showFiles };
+                pendingDrilldownRef.current = { section, itemName, showFiles, highlightOnly };
               } else {
                 const resolvedName = found?.name || itemName;
-                if (showFiles) {
-                  openIssueFilesModal(resolvedName, issueMatrixYear === '3m' ? 'all' : issueMatrixYear);
-                } else {
-                  setIssueYear(CURRENT_YEAR);
-                  setIssueMonth('all');
-                  setSelectedIssue(found || { name: resolvedName, value: 0 });
+                setHoveredIssue(resolvedName);
+                setTimeout(() => setHoveredIssue((cur) => (cur === resolvedName ? null : cur)), 4500);
+                if (!highlightOnly) {
+                  if (showFiles) {
+                    openIssueFilesModal(resolvedName, issueMatrixYear === '3m' ? 'all' : issueMatrixYear);
+                  } else {
+                    setIssueYear(CURRENT_YEAR);
+                    setIssueMonth('all');
+                    setSelectedIssue(found || { name: resolvedName, value: 0 });
+                  }
                 }
               }
             } else if (section === 'permits') {
               const permits = charts?.permitTypeDistribution || [];
               const found = permits.find((p) => String(p.name || '').toLowerCase().includes(q));
               if (found) {
-                setPermitYear(CURRENT_YEAR);
-                setPermitMonth('all');
-                setSelectedPermit(found);
+                setHoveredPermit(found.name);
+                setTimeout(() => setHoveredPermit((cur) => (cur === found.name ? null : cur)), 4500);
+                if (!highlightOnly) {
+                  setPermitYear(CURRENT_YEAR);
+                  setPermitMonth('all');
+                  setSelectedPermit(found);
+                }
               } else if (!charts) {
-                pendingDrilldownRef.current = { section, itemName, showFiles };
+                pendingDrilldownRef.current = { section, itemName, showFiles, highlightOnly };
               }
             } else if (section === 'proposals') {
               const proposals = charts?.proposalCategoryDistribution || [];
               const found = proposals.find((p) => String(p.name || '').toLowerCase().includes(q));
               if (found) {
-                setProposalYear(CURRENT_YEAR);
-                setProposalMonth('all');
-                setSelectedProposal(found);
+                setHoveredProposal(found.name);
+                setTimeout(() => setHoveredProposal((cur) => (cur === found.name ? null : cur)), 4500);
+                if (!highlightOnly) {
+                  setProposalYear(CURRENT_YEAR);
+                  setProposalMonth('all');
+                  setSelectedProposal(found);
+                }
               } else if (!charts) {
-                pendingDrilldownRef.current = { section, itemName, showFiles };
+                pendingDrilldownRef.current = { section, itemName, showFiles, highlightOnly };
               }
             } else if (section === 'employees') {
               const emps = empAnalytics?.supportPerformance || [];
               const found = emps.find((e) => String(e.employeeName || '').toLowerCase().includes(q));
               if (found) {
-                setSelectedEmpModal(found);
+                setHoveredEmp(found.employeeName);
+                setTimeout(() => setHoveredEmp((cur) => (cur === found.employeeName ? null : cur)), 4500);
+                if (!highlightOnly) {
+                  setSelectedEmpModal(found);
+                }
               } else if (emps.length === 0) {
-                pendingDrilldownRef.current = { section, itemName, showFiles };
+                pendingDrilldownRef.current = { section, itemName, showFiles, highlightOnly };
               }
+            } else if (section === 'tracking') {
+              const rows = trackData?.items || [];
+              const found = rows.find(
+                (r) =>
+                  String(r.fileNo || '').toLowerCase().includes(q) ||
+                  String(r.ticketNo || '').toLowerCase().includes(q) ||
+                  String(r.recordId || '').toLowerCase().includes(q)
+              );
+              const targetKey = found?.fileNo || found?.recordId || itemName;
+              setHighlightedTrackFile(targetKey);
+              setTimeout(() => setHighlightedTrackFile((cur) => (cur === targetKey ? null : cur)), 4500);
             }
           }
         }
@@ -4396,6 +4424,10 @@ export function UnifiedDashboard() {
                   {trackData.items.map((rec) => {
                     const hasMultiple = (rec.entryCount || 1) > 1 && Array.isArray(rec.history);
                     const isExpanded = expandedTrackFile === rec.fileNo;
+                    const isTrackHighlighted =
+                      highlightedTrackFile &&
+                      (String(rec.fileNo || '').toLowerCase() === String(highlightedTrackFile).toLowerCase() ||
+                        String(rec.recordId || '').toLowerCase() === String(highlightedTrackFile).toLowerCase());
                     const isRepeat = (rec.entryCount || 0) >= 3 || (Number(rec.resubmissionCount) || 0) >= 3;
                     const extraIssues = Array.isArray(rec.issues) && rec.issues.length > 1 ? rec.issues.length - 1 : 0;
                     const colCount = user?.role !== 'scrutiny_officer' ? 9 : 8;
@@ -4403,8 +4435,13 @@ export function UnifiedDashboard() {
                       <Fragment key={rec.fileNo || rec.recordId}>
                         <tr
                           onClick={() => hasMultiple && setExpandedTrackFile(isExpanded ? null : rec.fileNo)}
-                          className={`group transition-colors ${hasMultiple ? 'cursor-pointer' : ''} ${isExpanded ? 'bg-indigo-50/50' : 'hover:bg-[#FAF7F2]'
-                            }`}
+                          className={`group transition-colors ${hasMultiple ? 'cursor-pointer' : ''} ${
+                            isTrackHighlighted
+                              ? 'bg-blue-50/90 ring-2 ring-inset ring-blue-500'
+                              : isExpanded
+                                ? 'bg-indigo-50/50'
+                                : 'hover:bg-[#FAF7F2]'
+                          }`}
                         >
                           <td
                             className={`sticky left-0 z-10 px-2.5 py-2 font-semibold text-blue-700 whitespace-nowrap border-r border-slate-200/70 transition-colors ${

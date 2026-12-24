@@ -89,9 +89,18 @@ function doGet(e) {
 }
 
 /**
- * POST: Optional write-back endpoint for confirmed Level-3 actions (e.g., flagging/updating a row).
- * Expected JSON body: { action: "update_cell", sheet: "Sheet1", row_index: 2, column: "Flagged", value: true }
+ * POST: Write-back endpoint for confirmed Level-3 actions (update_cell, update_row, append_row).
  */
+function _findHeaderIndex(headers, colName) {
+  var target = String(colName || "").trim().toLowerCase();
+  for (var i = 0; i < headers.length; i++) {
+    if (String(headers[i] || "").trim().toLowerCase() === target) {
+      return i + 1;
+    }
+  }
+  return -1;
+}
+
 function doPost(e) {
   if (!_isAuthorized(e)) {
     return _jsonResponse({ ok: false, error: "Unauthorized" });
@@ -105,14 +114,46 @@ function doPost(e) {
       return _jsonResponse({ ok: false, error: "Sheet not found" });
     }
 
+    const headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+
     if (body.action === "update_cell") {
-      const headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
-      const colIdx = headers.indexOf(body.column) + 1;
+      const colIdx = _findHeaderIndex(headers, body.column);
       if (colIdx <= 0) {
         return _jsonResponse({ ok: false, error: "Column not found: " + body.column });
       }
       sheet.getRange(Number(body.row_index), colIdx).setValue(body.value);
       return _jsonResponse({ ok: true, updated: true });
+    }
+
+    if (body.action === "update_row") {
+      const fields = body.fields || {};
+      const rowIdx = Number(body.row_index);
+      const updatedCols = [];
+      Object.keys(fields).forEach(function (colName) {
+        const colIdx = _findHeaderIndex(headers, colName);
+        if (colIdx > 0) {
+          sheet.getRange(rowIdx, colIdx).setValue(fields[colName]);
+          updatedCols.push(colName);
+        }
+      });
+      if (updatedCols.length === 0) {
+        return _jsonResponse({ ok: false, error: "No matching columns found to update." });
+      }
+      return _jsonResponse({ ok: true, updated: true, columns: updatedCols });
+    }
+
+    if (body.action === "append_row") {
+      const fields = body.fields || {};
+      const fieldMap = {};
+      Object.keys(fields).forEach(function (k) {
+        fieldMap[String(k).trim().toLowerCase()] = fields[k];
+      });
+      const newRow = headers.map(function (h) {
+        const key = String(h || "").trim().toLowerCase();
+        return Object.prototype.hasOwnProperty.call(fieldMap, key) ? fieldMap[key] : "";
+      });
+      sheet.appendRow(newRow);
+      return _jsonResponse({ ok: true, created: true, row_index: sheet.getLastRow() });
     }
 
     return _jsonResponse({ ok: false, error: "Unsupported action" });

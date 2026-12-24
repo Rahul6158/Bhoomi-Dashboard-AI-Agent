@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ArrowLeft, Eye, GitBranch, History, Loader2, Pencil, Save, X } from 'lucide-react';
 import { api } from '../../services/api';
@@ -19,6 +19,7 @@ export function TicketDetails() {
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [form, setForm] = useState(null);
+  const pendingPrefillRef = useRef(null);
 
   const options = dropdowns?.options || {};
   const employees = dropdowns?.employees || [];
@@ -28,7 +29,14 @@ export function TicketDetails() {
     try {
       const res = await api.getTicketDetails(decodeURIComponent(recordId));
       setDetails(res);
-      setForm(res.record);
+      if (pendingPrefillRef.current) {
+        setForm({ ...(res.record || {}), ...pendingPrefillRef.current });
+        setEditing(true);
+        toast.info('Civit opened Edit Mode with your updates pre-filled. Review and save.');
+        pendingPrefillRef.current = null;
+      } else {
+        setForm(res.record);
+      }
     } catch (err) {
       toast.error(err.message || 'Failed to load file details.');
     } finally {
@@ -39,6 +47,38 @@ export function TicketDetails() {
   useEffect(() => {
     loadDetails();
   }, [loadDetails]);
+
+  useEffect(() => {
+    const applyPrefill = (actions) => {
+      if (!Array.isArray(actions)) return;
+      for (const act of actions) {
+        if (act.type === 'prefill_ticket_update' && act.payload) {
+          if (form) {
+            setForm((prev) => ({ ...(prev || {}), ...act.payload }));
+            setEditing(true);
+            toast.info('Civit opened Edit Mode with your updates pre-filled. Review and save.');
+          } else {
+            pendingPrefillRef.current = { ...(pendingPrefillRef.current || {}), ...act.payload };
+          }
+        }
+      }
+    };
+
+    if (Array.isArray(window.__bhoomiPendingActions) && window.__bhoomiPendingActions.length > 0) {
+      const remaining = [];
+      const mine = [];
+      for (const a of window.__bhoomiPendingActions) {
+        if (a.type === 'prefill_ticket_update') mine.push(a);
+        else remaining.push(a);
+      }
+      window.__bhoomiPendingActions = remaining;
+      if (mine.length > 0) applyPrefill(mine);
+    }
+
+    const onUiActions = (e) => applyPrefill(e.detail);
+    window.addEventListener('bhoomi:ui-actions', onUiActions);
+    return () => window.removeEventListener('bhoomi:ui-actions', onUiActions);
+  }, [form, toast]);
 
   const handleSave = async (e) => {
     e.preventDefault();

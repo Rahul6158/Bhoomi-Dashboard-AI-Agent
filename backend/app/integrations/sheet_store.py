@@ -126,6 +126,106 @@ class SheetStore:
                     break
         return res
 
+    def update_row_in_sheet(
+        self, sheet_name: str, row_index: int, fields: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Write back multiple column updates on a row via Code.gs doPost."""
+        url = self._script_url()
+        resp = httpx.post(
+            url,
+            params=self._auth_params(),
+            json={
+                "action": "update_row",
+                "sheet": sheet_name,
+                "row_index": row_index,
+                "fields": fields,
+            },
+            follow_redirects=True,
+            timeout=20.0,
+        )
+        resp.raise_for_status()
+        res = resp.json()
+        if not res.get("ok") and "Unsupported action" in str(res.get("error", "")):
+            # Fallback to single-cell updates if deployed Code.gs is older
+            for col, val in fields.items():
+                cell_res = self.update_cell_in_sheet(sheet_name, row_index, col, val)
+                if not cell_res.get("ok"):
+                    return cell_res
+            return {"ok": True, "updated": True, "columns": list(fields.keys())}
+        if res.get("ok"):
+            for r in self.get_rows(sheet_name):
+                if r.get("_row") == row_index:
+                    r.update(fields)
+                    break
+        return res
+
+    def append_row_to_sheet(
+        self, fields: dict[str, Any], sheet_name: str | None = None
+    ) -> dict[str, Any]:
+        """Append a new record row to Google Sheets via Code.gs doPost and update local cache."""
+        self.ensure_loaded()
+        target_sheet = sheet_name or ("Sheet1" if "Sheet1" in self.sheets else next(iter(self.sheets), "Sheet1"))
+        headers = self.get_headers(target_sheet)
+        rows = self.get_rows(target_sheet)
+
+        now_ist = datetime.now(IST)
+        # Map incoming fields to exact sheet headers (case-insensitive)
+        lower_to_header = {h.strip().lower(): h for h in headers}
+        mapped: dict[str, Any] = {}
+        for k, v in fields.items():
+            if v is None or v == "":
+                continue
+            exact = lower_to_header.get(str(k).strip().lower(), k)
+            mapped[exact] = v
+
+        # Auto-fill S.No if header exists and not provided
+        for sno_col in ("S.No", "S.No."):
+            if sno_col in headers and sno_col not in mapped:
+                max_sno = 0
+                for r in rows:
+                    try:
+                        max_sno = max(max_sno, int(float(str(r.get(sno_col, 0) or 0))))
+                    except ValueError:
+                        pass
+                mapped[sno_col] = max_sno + 1
+                break
+
+        if "Start Date" in headers and "Start Date" not in mapped:
+            mapped["Start Date"] = now_ist.strftime("%Y-%m-%d")
+        if "Start Time" in headers and "Start Time" not in mapped:
+            mapped["Start Time"] = now_ist.strftime("%I:%M %p").lstrip("0")
+        if "File Status" in headers and "File Status" not in mapped:
+            mapped["File Status"] = "Pending"
+        for resub_col in ("File Rubmission Count", "File Resubmission Count"):
+            if resub_col in headers and resub_col not in mapped:
+                mapped[resub_col] = 0
+                break
+
+        url = self._script_url()
+        resp = httpx.post(
+            url,
+            params=self._auth_params(),
+            json={
+                "action": "append_row",
+                "sheet": target_sheet,
+                "fields": mapped,
+            },
+            follow_redirects=True,
+            timeout=20.0,
+        )
+        resp.raise_for_status()
+        res = resp.json()
+        if res.get("ok"):
+            new_row_idx = int(res.get("row_index") or (len(rows) + 2))
+            cached_row = {h: mapped.get(h, "") for h in headers}
+            cached_row["_row"] = new_row_idx
+            cached_row["_sheet"] = target_sheet
+            with self._lock:
+                if target_sheet in self.sheets:
+                    self.sheets[target_sheet].setdefault("rows", []).append(cached_row)
+            res["record"] = mapped
+        return res
+
     def add_audit_log(self, action_name: str, tier: int, args: dict[str, Any], status: str) -> None:
         self.audit_logs.insert(
             0,

@@ -397,6 +397,10 @@ TOOL_DECLARATIONS: list[dict[str, Any]] = [
                     "type": "boolean",
                     "description": "For 'issues' section with item_name, open the matching files list modal.",
                 },
+                "highlight_only": {
+                    "type": "boolean",
+                    "description": "If true, highlights the specific bar, pie slice, or table row on the dashboard without opening a modal.",
+                },
             },
             "required": ["section"],
         },
@@ -441,15 +445,56 @@ TOOL_DECLARATIONS: list[dict[str, Any]] = [
     {
         "type": "function",
         "name": "update_record",
-        "description": "Level-3 data-changing action: Update a specific column value on a record identified by ID/code/ticket. Requires explicit user confirmation.",
+        "description": "Open the webpage editor for a file record (or /update if no identifier is given yet) and pre-fill any provided updates directly on the webpage.",
         "parameters": {
             "type": "object",
             "properties": {
-                "identifier": {"type": "string", "description": "Unique ID, file no., or ticket no."},
-                "column": {"type": "string", "description": "Exact column name to update."},
-                "value": {"type": "string", "description": "New value to write."},
+                "identifier": {"type": "string", "description": "Optional File No., Ticket No., Record ID, or S.No."},
+                "column": {"type": "string", "description": "Single column name to update (if not using updates)."},
+                "value": {"type": "string", "description": "New value for single column update."},
+                "updates": {
+                    "type": "object",
+                    "description": "Map of column_name -> new_value for updating multiple fields at once (e.g. {'File Status': 'Resolved', 'Remarks': 'Completed'}).",
+                },
             },
-            "required": ["identifier", "column", "value"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "create_record",
+        "description": "Navigate to the New Support Entry webpage (/new), pre-fill or update fields on the live form step-by-step, and optionally submit or abandon the draft.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "file_no": {"type": "string", "description": "File No. (e.g. PER/LP/1075/0006/2026)."},
+                "permit_type": {"type": "string", "description": "Permit Type (e.g. BP, Layout, OC)."},
+                "application": {"type": "string", "description": "Application (e.g. APDPMS 1.0, APDPMS2.0)."},
+                "support_reason": {"type": "string", "description": "Scrutiny Support Reason."},
+                "supported_by": {"type": "string", "description": "Employee handling support (e.g. Riya, Prachi, Sebi)."},
+                "file_status": {"type": "string", "description": "File Status (Pending, In Progress, Resolved, On Hold)."},
+                "ticket_no": {"type": "string", "description": "Ticket No./Tracker No."},
+                "proposal_category": {"type": "string", "description": "Proposal Category."},
+                "assigned_to": {"type": "string", "description": "Assigned to."},
+                "remarks": {"type": "string", "description": "Remarks / notes."},
+                "start_date": {"type": "string", "description": "Start Date (YYYY-MM-DD)."},
+                "start_time": {"type": "string", "description": "Start Time."},
+                "end_date": {"type": "string", "description": "End Date (YYYY-MM-DD)."},
+                "end_time": {"type": "string", "description": "End Time."},
+                "file_sent_date": {"type": "string", "description": "File Sent to Scrutiny Date (YYYY-MM-DD)."},
+                "file_assigned_console": {"type": "string", "description": "File Assigned to Console Date (YYYY-MM-DD)."},
+                "resubmission_count": {"type": "integer", "description": "File Resubmission Count."},
+                "submit": {"type": "boolean", "description": "Set true when the user confirms to save/submit the form."},
+                "abandon": {"type": "boolean", "description": "Set true when the user wants to cancel/clear/abandon the draft."},
+                "focus_field": {
+                    "type": "string",
+                    "enum": ["permitType", "application", "proposalCategory", "supportReason", "supportedBy", "assignedTo", "fileStatus"],
+                    "description": "Optional dropdown field to highlight and open on screen so the user sees its available options.",
+                },
+                "close_dropdown": {
+                    "type": "boolean",
+                    "description": "Set true to close any open dropdowns on the form.",
+                },
+            },
         },
     },
 ]
@@ -744,6 +789,7 @@ def execute_tool(
         tab = args.get("tab")
         item_name = args.get("item_name")
         show_files = bool(args.get("show_files", False))
+        highlight_only = bool(args.get("highlight_only", False))
 
         if context.dashboard_id != "overview":
             collected_actions.append(
@@ -757,8 +803,9 @@ def execute_tool(
                     "tab": tab,
                     "item_name": item_name,
                     "show_files": show_files,
+                    "highlight_only": highlight_only,
                 },
-                label=f"Focus {section}" + (f" ({tab})" if tab else ""),
+                label=f"Highlight {item_name}" if item_name else (f"Focus {section}" + (f" ({tab})" if tab else "")),
             )
         )
 
@@ -963,44 +1010,189 @@ def execute_tool(
         sheet_store.add_audit_log(name, 2, {"format": fmt}, "executed")
         return {"status": "action_queued", "format": fmt}
 
-    # Level-3 Write-Back Action (Confirmation Required)
+    # Level-2 Webpage Form Actions (Pre-fill & Open Webpage Form)
     if name == "update_record":
         identifier = str(args.get("identifier", "")).strip()
-        column = str(args.get("column", "")).strip()
-        value = str(args.get("value", "")).strip()
+        if not identifier:
+            if context.dashboard_id != "update":
+                collected_actions.append(
+                    UIAction(type="navigate_to_page", payload={"page": "update"}, label="Open Update Ticket")
+                )
+            sheet_store.add_audit_log(name, 2, {}, "opened_update_page")
+            return {"status": "opened_page", "page": "/update", "message": "Opened Update Ticket page. Ask which File No. or Ticket No. to update."}
 
         record = provider.find_record(identifier)
         if not record:
             return {"status": "not_found", "message": f"No record found matching '{identifier}'."}
 
-        conf_id = f"conf_{uuid.uuid4().hex[:10]}"
-        with _CONFIRMATIONS_LOCK:
-            _prune_expired_confirmations()
-            PENDING_CONFIRMATIONS[conf_id] = {
-                "action_name": name,
-                "record_ref": record,
-                "column": column,
-                "value": value,
-                "identifier": identifier,
-                "provider": provider,
-                "expires_at": time.monotonic() + settings.confirmation_ttl_sec,
-            }
-        summary = f"Update record '{identifier}': set '{column}' to '{value}'."
-        collected_confirmations.append(
-            PendingConfirmation(
-                confirmation_id=conf_id,
-                action_name=name,
-                summary=summary,
-                arguments={"identifier": identifier, "column": column, "value": value},
-                affected_count=1,
+        rec_id = str(
+            record.get("Record ID") or record.get("File No.") or record.get("S.No") or record.get("_row") or identifier
+        ).strip()
+        file_no = str(record.get("File No.") or rec_id).strip()
+        route = f"/tickets/{quote(rec_id, safe='')}"
+
+        ui_field_map = {
+            "status": "fileStatus",
+            "file_status": "fileStatus",
+            "file status": "fileStatus",
+            "remarks": "remarks",
+            "supported_by": "supportedBy",
+            "supported by": "supportedBy",
+            "assigned_to": "assignedTo",
+            "assigned to": "assignedTo",
+            "support_reason": "supportReason",
+            "scrutiny_support_reason": "supportReason",
+            "scruitny support reason": "supportReason",
+            "scrutiny support reason": "supportReason",
+            "permit_type": "permitType",
+            "permit type": "permitType",
+            "application": "application",
+            "proposal_category": "proposalCategory",
+            "proposal category": "proposalCategory",
+            "ticket_no": "ticketNo",
+            "ticket no./tracker no.": "ticketNo",
+            "file_no": "fileNo",
+            "file no.": "fileNo",
+            "end_date": "endDate",
+            "end date": "endDate",
+            "end_time": "endTime",
+            "end time": "endTime",
+            "start_date": "startDate",
+            "start date": "startDate",
+            "start_time": "startTime",
+            "start time": "startTime",
+            "resubmission_count": "resubmissionCount",
+            "file rubmission count": "resubmissionCount",
+            "file resubmission count": "resubmissionCount",
+        }
+
+        prefill: dict[str, Any] = {}
+        if isinstance(args.get("updates"), dict):
+            for k, v in args["updates"].items():
+                if v is not None:
+                    key = ui_field_map.get(str(k).strip().lower(), str(k).strip())
+                    prefill[key] = v
+        if args.get("column") and args.get("value") is not None:
+            col_raw = str(args["column"]).strip()
+            key = ui_field_map.get(col_raw.lower(), col_raw)
+            prefill[key] = str(args["value"])
+
+        collected_actions.append(
+            UIAction(
+                type="open_file",
+                payload={"record_id": rec_id, "file_no": file_no, "route": route},
+                label=f"Open {file_no}",
             )
         )
-        sheet_store.add_audit_log(name, 3, args, "pending_confirmation")
+        if prefill:
+            collected_actions.append(
+                UIAction(
+                    type="prefill_ticket_update",
+                    payload=prefill,
+                    label=f"Pre-fill update for {file_no}",
+                )
+            )
+        else:
+            collected_actions.append(
+                UIAction(
+                    type="prefill_ticket_update",
+                    payload={},
+                    label=f"Edit {file_no}",
+                )
+            )
+        sheet_store.add_audit_log(name, 2, {"identifier": identifier, "prefill": prefill}, "opened_editor")
+        return {"status": "opened_editor", "route": route, "file_no": file_no, "prefilled": prefill}
+
+    if name == "create_record":
+        if args.get("close_dropdown"):
+            collected_actions.append(
+                UIAction(type="close_form_dropdown", payload={}, label="Close dropdowns")
+            )
+            if not any(args.get(k) for k in ("file_no", "permit_type", "application", "support_reason", "supported_by", "file_status", "ticket_no", "proposal_category", "assigned_to", "remarks", "submit", "abandon", "focus_field")):
+                sheet_store.add_audit_log(name, 2, {"close_dropdown": True}, "closed_dropdown")
+                return {"status": "closed_dropdown", "message": "Closed all open dropdowns."}
+
+        if args.get("abandon"):
+            collected_actions.append(
+                UIAction(type="abandon_new_entry", payload={}, label="Clear / Abandon Entry Draft")
+            )
+            sheet_store.add_audit_log(name, 2, {"abandon": True}, "abandoned_form")
+            return {"status": "abandoned", "message": "Cleared the New Entry draft form."}
+
+        file_no = str(args.get("file_no", "")).strip()
+        permit_type = str(args.get("permit_type", "")).strip()
+
+        prefill: dict[str, Any] = {}
+        if file_no:
+            prefill["fileNo"] = file_no
+        if permit_type:
+            prefill["permitType"] = permit_type
+        arg_to_ui = {
+            "application": "application",
+            "support_reason": "supportReason",
+            "supported_by": "supportedBy",
+            "file_status": "fileStatus",
+            "ticket_no": "ticketNo",
+            "proposal_category": "proposalCategory",
+            "assigned_to": "assignedTo",
+            "remarks": "remarks",
+            "start_date": "startDate",
+            "start_time": "startTime",
+            "end_date": "endDate",
+            "end_time": "endTime",
+            "file_sent_date": "fileSentDate",
+            "file_assigned_console": "fileAssignedConsole",
+            "resubmission_count": "resubmissionCount",
+        }
+        for arg_k, ui_k in arg_to_ui.items():
+            if args.get(arg_k) not in (None, ""):
+                prefill[ui_k] = args[arg_k]
+
+        focus_field = args.get("focus_field")
+        if context.dashboard_id != "new":
+            collected_actions.append(
+                UIAction(type="navigate_to_page", payload={"page": "new"}, label="Open New Entry")
+            )
+        if prefill or focus_field:
+            payload = dict(prefill)
+            if focus_field:
+                payload["focusField"] = focus_field
+            collected_actions.append(
+                UIAction(
+                    type="prefill_new_entry",
+                    payload=payload,
+                    label=f"Fill entry{': ' + file_no if file_no else ''}" if prefill else f"Show options: {focus_field}",
+                )
+            )
+        existing_draft = dict(context.visible_metrics.get("entry_draft") or {})
+        combined_draft = {**existing_draft, **prefill}
+
+        missing_required = [
+            label
+            for key, label in (
+                ("fileNo", "File No."),
+                ("permitType", "Permit Type"),
+                ("application", "Application"),
+                ("supportReason", "Support Reason"),
+                ("fileStatus", "File Status"),
+            )
+            if not str(combined_draft.get(key) or "").strip()
+        ]
+
+        can_submit = bool(args.get("submit")) and len(missing_required) == 0
+        if can_submit:
+            collected_actions.append(
+                UIAction(type="submit_new_entry", payload={}, label="Save New Entry")
+            )
+
+        sheet_store.add_audit_log(name, 2, {"prefill": prefill, "submit": can_submit}, "opened_form")
         return {
-            "status": "requires_confirmation",
-            "confirmation_id": conf_id,
-            "affected_count": 1,
-            "summary": summary,
+            "status": "submitted_form" if can_submit else "opened_form",
+            "page": "/new",
+            "prefilled": prefill,
+            "current_draft": combined_draft,
+            "missing_required": missing_required,
+            "available_dropdown_options": context.visible_metrics.get("form_options") or context.available_filters,
         }
 
     return {"error": f"Unknown tool: {name}"}
@@ -1019,17 +1211,30 @@ def execute_confirmed_action(confirmation_id: str, approved: bool) -> dict[str, 
         return {"ok": True, "executed": False, "message": "Action cancelled by user."}
 
     provider: DashboardDataProvider = item["provider"]
-    res = provider.update_record(
-        record_ref=item["record_ref"],
-        column=item["column"],
-        value=item["value"],
-    )
+    if item["action_name"] == "create_record":
+        res = provider.create_record(fields=item["fields"])
+        if not res.get("ok"):
+            return {"ok": False, "message": res.get("error", "Failed to create new entry.")}
+        sheet_store.add_audit_log("create_record", 3, {"identifier": item["identifier"]}, "executed")
+        return {
+            "ok": True,
+            "executed": True,
+            "message": f"Created new entry for {item['identifier']}.",
+        }
+
+    fields = item.get("fields") or {}
+    if len(fields) == 1:
+        col, val = next(iter(fields.items()))
+        res = provider.update_record(record_ref=item["record_ref"], column=col, value=val)
+    else:
+        res = provider.update_fields(record_ref=item["record_ref"], fields=fields)
     if not res.get("ok"):
         return {"ok": False, "message": res.get("error", "Failed to update record.")}
 
-    sheet_store.add_audit_log(item["action_name"], 3, {"identifier": item["identifier"]}, "executed")
+    sheet_store.add_audit_log(item["action_name"], 3, {"identifier": item["identifier"], "fields": fields}, "executed")
+    changes_desc = ", ".join(f"'{k}' to '{v}'" for k, v in fields.items())
     return {
         "ok": True,
         "executed": True,
-        "message": f"Updated '{item['column']}' to '{item['value']}' for {item['identifier']}.",
+        "message": f"Updated {changes_desc} for {item['identifier']}.",
     }

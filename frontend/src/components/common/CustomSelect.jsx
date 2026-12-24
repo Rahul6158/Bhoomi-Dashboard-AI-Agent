@@ -9,6 +9,9 @@ export function CustomSelect({
   hasError = false,
   allowEmpty = true,
   compact = false,
+  highlighted = false,
+  forceOpen = false,
+  onClose,
 }) {
   const [open, setOpen] = useState(false);
   const [alignRight, setAlignRight] = useState(false);
@@ -16,8 +19,8 @@ export function CustomSelect({
   const [maxListHeight, setMaxListHeight] = useState(256);
   const containerRef = useRef(null);
 
-  const toggleOpen = () => {
-    if (!open && containerRef.current) {
+  const openMenu = () => {
+    if (containerRef.current) {
       const rect = containerRef.current.getBoundingClientRect();
       setAlignRight(window.innerWidth - rect.left < 340);
       const spaceBelow = window.innerHeight - rect.bottom;
@@ -27,7 +30,30 @@ export function CustomSelect({
       const available = shouldOpenUp ? spaceAbove : spaceBelow;
       setMaxListHeight(Math.min(256, Math.max(120, Math.floor(available - 16))));
     }
-    setOpen((prev) => !prev);
+    setOpen(true);
+  };
+
+  useEffect(() => {
+    if (forceOpen) {
+      openMenu();
+    } else {
+      setOpen(false);
+    }
+  }, [forceOpen]);
+
+  useEffect(() => {
+    const onCloseAll = () => setOpen(false);
+    window.addEventListener('civit:close-dropdowns', onCloseAll);
+    return () => window.removeEventListener('civit:close-dropdowns', onCloseAll);
+  }, []);
+
+  const toggleOpen = () => {
+    if (!open) {
+      openMenu();
+    } else {
+      setOpen(false);
+      onClose?.();
+    }
   };
 
   useEffect(() => {
@@ -35,10 +61,14 @@ export function CustomSelect({
     const handleClickOutside = (e) => {
       if (containerRef.current && !containerRef.current.contains(e.target)) {
         setOpen(false);
+        onClose?.();
       }
     };
     const handleKeyDown = (e) => {
-      if (e.key === 'Escape') setOpen(false);
+      if (e.key === 'Escape') {
+        setOpen(false);
+        onClose?.();
+      }
     };
     document.addEventListener('mousedown', handleClickOutside);
     document.addEventListener('keydown', handleKeyDown);
@@ -46,7 +76,7 @@ export function CustomSelect({
       document.removeEventListener('mousedown', handleClickOutside);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [open]);
+  }, [open, onClose]);
 
   const normalized = options.map((opt) =>
     typeof opt === 'string' ? { value: opt, label: opt } : opt
@@ -65,9 +95,11 @@ export function CustomSelect({
         } font-normal text-left transition-all cursor-pointer focus:outline-none ${
           hasError
             ? 'border-red-400 bg-red-50/40'
-            : open
-              ? 'border-slate-900 bg-white ring-2 ring-slate-900/10'
-              : 'border-slate-200 bg-white hover:border-slate-300'
+            : highlighted
+              ? 'border-blue-500 bg-blue-50/40 ring-2 ring-blue-500/30'
+              : open
+                ? 'border-slate-900 bg-white ring-2 ring-slate-900/10'
+                : 'border-slate-200 bg-white hover:border-slate-300'
         }`}
       >
         <span className={`truncate ${selectedItem ? 'text-[#141414] font-medium' : 'text-slate-400'}`}>
@@ -97,6 +129,7 @@ export function CustomSelect({
               onClick={() => {
                 onChange('');
                 setOpen(false);
+                onClose?.();
               }}
               className={`px-3.5 py-2 text-sm cursor-pointer flex items-center justify-between gap-2 transition-colors ${
                 !value
@@ -117,6 +150,7 @@ export function CustomSelect({
                 onClick={() => {
                   onChange(opt.value);
                   setOpen(false);
+                  onClose?.();
                 }}
                 className={`px-3.5 py-2 text-sm cursor-pointer flex items-center justify-between gap-3 transition-colors ${
                   isSelected
