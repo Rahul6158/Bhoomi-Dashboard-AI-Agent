@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import calendar
 from datetime import datetime
+import re
 import threading
 import time
 import uuid
@@ -456,6 +457,14 @@ TOOL_DECLARATIONS: list[dict[str, Any]] = [
                     "type": "object",
                     "description": "Map of column_name -> new_value for updating multiple fields at once (e.g. {'File Status': 'Resolved', 'Remarks': 'Completed'}).",
                 },
+                "submit": {"type": "boolean", "description": "Set true when the user confirms to save/submit the update."},
+                "abandon": {"type": "boolean", "description": "Set true when the user wants to cancel/discard the update."},
+                "focus_field": {
+                    "type": "string",
+                    "enum": ["permitType", "application", "proposalCategory", "supportReason", "supportedBy", "assignedTo", "fileStatus"],
+                    "description": "Optional dropdown field to highlight and open on screen.",
+                },
+                "close_dropdown": {"type": "boolean", "description": "Set true to close any open dropdowns on the form."},
             },
         },
     },
@@ -477,9 +486,9 @@ TOOL_DECLARATIONS: list[dict[str, Any]] = [
                 "assigned_to": {"type": "string", "description": "Assigned to."},
                 "remarks": {"type": "string", "description": "Remarks / notes."},
                 "start_date": {"type": "string", "description": "Start Date (YYYY-MM-DD)."},
-                "start_time": {"type": "string", "description": "Start Time."},
+                "start_time": {"type": "string", "description": "Start Time in 24-hour HH:MM format (e.g. 14:30)."},
                 "end_date": {"type": "string", "description": "End Date (YYYY-MM-DD)."},
-                "end_time": {"type": "string", "description": "End Time."},
+                "end_time": {"type": "string", "description": "End Time in 24-hour HH:MM format (e.g. 15:00)."},
                 "file_sent_date": {"type": "string", "description": "File Sent to Scrutiny Date (YYYY-MM-DD)."},
                 "file_assigned_console": {"type": "string", "description": "File Assigned to Console Date (YYYY-MM-DD)."},
                 "resubmission_count": {"type": "integer", "description": "File Resubmission Count."},
@@ -588,6 +597,94 @@ def _auto_focus_section_for_column(
             label=f"Show {section} graph" if tab == "chart" else f"Show {section}",
         )
     )
+
+
+def _norm_time(val: Any) -> str:
+    s = str(val or "").strip()
+    if not s:
+        return ""
+    m = re.match(r"^(\d{1,2})[:.](\d{2})(?::\d{2})?\s*(am|pm)?$", s, re.IGNORECASE)
+    if not m:
+        return s
+    hh = int(m.group(1))
+    mm = int(m.group(2))
+    ampm = (m.group(3) or "").lower()
+    if ampm == "pm" and hh < 12:
+        hh += 12
+    elif ampm == "am" and hh == 12:
+        hh = 0
+    if 0 <= hh <= 23 and 0 <= mm <= 59:
+        return f"{hh:02d}:{mm:02d}"
+    return s
+
+
+def _norm_date(val: Any) -> str:
+    s = str(val or "").strip()
+    if not s:
+        return ""
+    if re.match(r"^\d{4}-\d{2}-\d{2}$", s):
+        return s
+    m_dmy = re.match(r"^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$", s)
+    if m_dmy:
+        return f"{m_dmy.group(3)}-{int(m_dmy.group(2)):02d}-{int(m_dmy.group(1)):02d}"
+    cleaned = re.sub(r"(\d+)(?:st|nd|rd|th)\b", r"\1", s, flags=re.IGNORECASE)
+    cleaned = re.sub(r",", " ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    for fmt in ("%d %B %Y", "%d %b %Y", "%B %d %Y", "%b %d %Y"):
+        try:
+            return datetime.strptime(cleaned, fmt).strftime("%Y-%m-%d")
+        except ValueError:
+            continue
+    return s
+
+
+_FORM_DATE_FIELDS = {"startDate", "endDate", "fileSentDate", "fileAssignedConsole"}
+_FORM_TIME_FIELDS = {"startTime", "endTime"}
+_FORM_DROPDOWN_OPTION_KEYS: dict[str, tuple[str, ...]] = {
+    "permitType": ("permitType", "permit_type", "permit_types"),
+    "application": ("application", "applications"),
+    "proposalCategory": ("proposalCategory", "proposal_category", "proposal_categories"),
+    "supportReason": ("supportReason", "support_reason", "support_reasons"),
+    "supportedBy": ("supportedBy", "supported_by", "employees"),
+    "assignedTo": ("assignedTo", "assigned_to", "employees"),
+    "fileStatus": ("fileStatus", "file_status", "file_statuses"),
+}
+
+
+def _validate_form_dropdowns(prefill: dict[str, Any], context: DashboardContext) -> list[str]:
+    """Normalize dropdown values against available options (case-insensitive) and return warnings for mismatches."""
+    options_source = context.visible_metrics.get("form_options") or context.available_filters or {}
+    if not isinstance(options_source, dict):
+        return []
+
+    warnings: list[str] = []
+    for ui_key, candidate_keys in _FORM_DROPDOWN_OPTION_KEYS.items():
+        raw_val = prefill.get(ui_key)
+        if raw_val is None or str(raw_val).strip() == "":
+            continue
+        val_str = str(raw_val).strip()
+
+        allowed: list[str] = []
+        for ck in candidate_keys:
+            opts = options_source.get(ck)
+            if isinstance(opts, list) and opts:
+                allowed = [str(o).strip() for o in opts if str(o).strip()]
+                break
+        if not allowed:
+            continue
+
+        exact_ci = next((o for o in allowed if o.lower() == val_str.lower()), None)
+        if exact_ci is not None:
+            prefill[ui_key] = exact_ci
+            continue
+
+        partial = [o for o in allowed if val_str.lower() in o.lower()]
+        if len(partial) == 1:
+            prefill[ui_key] = partial[0]
+            continue
+
+        warnings.append(f"'{val_str}' is not in the standard options for {ui_key}: {allowed}")
+    return warnings
 
 
 def execute_tool(
@@ -870,7 +967,7 @@ def execute_tool(
                 group_by="Scruitny Support Reason",
                 filters=merged,
                 date_range=active_range,
-                limit=12,
+                limit=50,
             )
             status_breakdown = provider.aggregate_by(
                 group_by="File Status",
@@ -878,7 +975,22 @@ def execute_tool(
                 date_range=active_range,
                 limit=10,
             )
-            res = {"top_issues": top_issues, "status_breakdown": status_breakdown}
+            def _issue_count(item: dict[str, Any]) -> int:
+                return int(item.get("count", item.get("total", 0)) or 0)
+
+            total_cases = sum(_issue_count(item) for item in top_issues)
+            high_volume = [item for item in top_issues if _issue_count(item) > 100]
+            low_volume = [item for item in top_issues if _issue_count(item) <= 100]
+            res = {
+                "total_issue_types": len(top_issues),
+                "total_cases": total_cases,
+                "highest_issue": top_issues[0] if top_issues else None,
+                "lowest_issue": top_issues[-1] if top_issues else None,
+                "high_volume_issues_over_100": high_volume,
+                "low_volume_issues_0_to_100": low_volume,
+                "top_issues": top_issues,
+                "status_breakdown": status_breakdown,
+            }
 
         sheet_store.add_audit_log(name, 2, args, "executed")
         return res
@@ -935,6 +1047,10 @@ def execute_tool(
             norm_k = str(k).strip().lower().replace(" ", "_")
             mapped_k = key_aliases.get(norm_k.replace("_", ""), key_aliases.get(norm_k, norm_k))
             clean_payload[mapped_k] = str(v).strip()
+        if context.dashboard_id != "overview":
+            collected_actions.append(
+                UIAction(type="navigate_to_page", payload={"page": "overview"}, label="Open overview")
+            )
         collected_actions.append(
             UIAction(
                 type="apply_filter",
@@ -968,7 +1084,7 @@ def execute_tool(
         return {"status": "action_queued", "chart_type": ct}
 
     if name == "navigate_to_page":
-        raw_page = str(args.get("page", "overview")).strip().lower().replace(" ", "_").replace("-", "_")
+        raw_page = str(args.get("page", "overview")).strip().lstrip("/").lower().replace(" ", "_").replace("-", "_")
         page_aliases = {
             "main": "overview",
             "main_dashboard": "overview",
@@ -978,11 +1094,24 @@ def execute_tool(
             "admin_dashboard": "overview",
             "super_admin_dashboard": "overview",
             "source_data": "data",
+            "records": "data",
+            "data_sheet": "data",
+            "data_entry": "entry",
             "data_management": "entry",
+            "entry_board": "entry",
+            "new_entry": "new",
+            "new_support_entry": "new",
+            "update_ticket": "update",
             "ticket_explorer": "explorer",
             "pending_tickets": "pending",
             "sla_monitoring": "sla",
             "employee_performance": "employees",
+            "employee_management": "management",
+            "reports_export": "reports",
+            "user_management": "users",
+            "admin_users": "users",
+            "audit_log": "audit_logs",
+            "admin_audit_logs": "audit_logs",
         }
         page = page_aliases.get(raw_page, raw_page or "overview")
         collected_actions.append(
@@ -1012,6 +1141,21 @@ def execute_tool(
 
     # Level-2 Webpage Form Actions (Pre-fill & Open Webpage Form)
     if name == "update_record":
+        if args.get("close_dropdown"):
+            collected_actions.append(
+                UIAction(type="close_form_dropdown", payload={}, label="Close dropdowns")
+            )
+            if not any(args.get(k) for k in ("identifier", "column", "value", "updates", "submit", "abandon", "focus_field")):
+                sheet_store.add_audit_log(name, 2, {"close_dropdown": True}, "closed_dropdown")
+                return {"status": "closed_dropdown", "message": "Closed all open dropdowns."}
+
+        if args.get("abandon"):
+            collected_actions.append(
+                UIAction(type="abandon_ticket_update", payload={}, label="Discard Update")
+            )
+            sheet_store.add_audit_log(name, 2, {"abandon": True}, "abandoned_update")
+            return {"status": "abandoned", "message": "Discarded the ticket update."}
+
         identifier = str(args.get("identifier", "")).strip()
         if not identifier:
             if context.dashboard_id != "update":
@@ -1061,6 +1205,10 @@ def execute_tool(
             "start date": "startDate",
             "start_time": "startTime",
             "start time": "startTime",
+            "file_sent_date": "fileSentDate",
+            "file sent to scrutiny date": "fileSentDate",
+            "file_assigned_console": "fileAssignedConsole",
+            "file assigned to console": "fileAssignedConsole",
             "resubmission_count": "resubmissionCount",
             "file rubmission count": "resubmissionCount",
             "file resubmission count": "resubmissionCount",
@@ -1077,6 +1225,15 @@ def execute_tool(
             key = ui_field_map.get(col_raw.lower(), col_raw)
             prefill[key] = str(args["value"])
 
+        for k in list(prefill.keys()):
+            if k in _FORM_DATE_FIELDS:
+                prefill[k] = _norm_date(prefill[k])
+            elif k in _FORM_TIME_FIELDS:
+                prefill[k] = _norm_time(prefill[k])
+
+        validation_warnings = _validate_form_dropdowns(prefill, context)
+        focus_field = args.get("focus_field")
+
         collected_actions.append(
             UIAction(
                 type="open_file",
@@ -1084,24 +1241,29 @@ def execute_tool(
                 label=f"Open {file_no}",
             )
         )
-        if prefill:
-            collected_actions.append(
-                UIAction(
-                    type="prefill_ticket_update",
-                    payload=prefill,
-                    label=f"Pre-fill update for {file_no}",
-                )
+        payload = dict(prefill)
+        if focus_field:
+            payload["focusField"] = focus_field
+        collected_actions.append(
+            UIAction(
+                type="prefill_ticket_update",
+                payload=payload,
+                label=f"Pre-fill update for {file_no}" if prefill else f"Edit {file_no}",
             )
-        else:
+        )
+        if args.get("submit"):
             collected_actions.append(
-                UIAction(
-                    type="prefill_ticket_update",
-                    payload={},
-                    label=f"Edit {file_no}",
-                )
+                UIAction(type="submit_ticket_update", payload={"record_id": rec_id}, label=f"Save update for {file_no}")
             )
-        sheet_store.add_audit_log(name, 2, {"identifier": identifier, "prefill": prefill}, "opened_editor")
-        return {"status": "opened_editor", "route": route, "file_no": file_no, "prefilled": prefill}
+        sheet_store.add_audit_log(name, 2, {"identifier": identifier, "prefill": prefill, "submit": bool(args.get("submit"))}, "opened_editor")
+        return {
+            "status": "submitted_update" if args.get("submit") else "opened_editor",
+            "route": route,
+            "file_no": file_no,
+            "prefilled": prefill,
+            "validation_warnings": validation_warnings,
+            "available_dropdown_options": context.visible_metrics.get("form_options") or context.available_filters,
+        }
 
     if name == "create_record":
         if args.get("close_dropdown"):
@@ -1144,11 +1306,71 @@ def execute_tool(
             "file_assigned_console": "fileAssignedConsole",
             "resubmission_count": "resubmissionCount",
         }
+
         for arg_k, ui_k in arg_to_ui.items():
             if args.get(arg_k) not in (None, ""):
-                prefill[ui_k] = args[arg_k]
+                val = args[arg_k]
+                if arg_k in ("start_time", "end_time"):
+                    val = _norm_time(val)
+                elif arg_k in ("start_date", "end_date", "file_sent_date", "file_assigned_console"):
+                    val = _norm_date(val)
+                prefill[ui_k] = val
+
+        validation_warnings = _validate_form_dropdowns(prefill, context)
+
+        existing_draft = dict(context.visible_metrics.get("entry_draft") or {})
+        combined_draft = {**existing_draft, **prefill}
+
+        entry_field_sequence = [
+            ("fileNo", "File No.", False),
+            ("permitType", "Permit Type", True),
+            ("application", "Application", True),
+            ("proposalCategory", "Proposal Category", True),
+            ("fileSentDate", "File Sent to Scrutiny Date", False),
+            ("fileAssignedConsole", "File Assigned to Console", False),
+            ("supportedBy", "Supported By", True),
+            ("supportReason", "Scrutiny Support Reason", True),
+            ("fileStatus", "File Status", True),
+            ("startDate", "Start Date", False),
+            ("startTime", "Start Time", False),
+            ("endDate", "End Date", False),
+            ("endTime", "End Time", False),
+            ("remarks", "Remarks", False),
+            ("resubmissionCount", "File Resubmission Count", False),
+        ]
+
+        core_required_keys = {
+            "fileNo",
+            "permitType",
+            "application",
+            "proposalCategory",
+            "fileSentDate",
+            "fileAssignedConsole",
+            "supportedBy",
+            "supportReason",
+            "fileStatus",
+            "startDate",
+            "startTime",
+        }
+        status_val = str(combined_draft.get("fileStatus") or "").strip().lower()
+        if status_val in ("resolved", "closed"):
+            core_required_keys.update({"endDate", "endTime"})
+
+        missing_required = [
+            label
+            for key, label, _is_dd in entry_field_sequence
+            if key in core_required_keys
+            and str(combined_draft.get(key) if combined_draft.get(key) is not None else "").strip() == ""
+        ]
+        next_missing = next(
+            ({"key": k, "label": lbl, "is_dropdown": is_dd} for k, lbl, is_dd in entry_field_sequence if str(combined_draft.get(k) if combined_draft.get(k) is not None else "").strip() == ""),
+            None,
+        )
 
         focus_field = args.get("focus_field")
+        if not focus_field and not args.get("submit") and next_missing and next_missing["is_dropdown"]:
+            focus_field = next_missing["key"]
+
         if context.dashboard_id != "new":
             collected_actions.append(
                 UIAction(type="navigate_to_page", payload={"page": "new"}, label="Open New Entry")
@@ -1164,20 +1386,6 @@ def execute_tool(
                     label=f"Fill entry{': ' + file_no if file_no else ''}" if prefill else f"Show options: {focus_field}",
                 )
             )
-        existing_draft = dict(context.visible_metrics.get("entry_draft") or {})
-        combined_draft = {**existing_draft, **prefill}
-
-        missing_required = [
-            label
-            for key, label in (
-                ("fileNo", "File No."),
-                ("permitType", "Permit Type"),
-                ("application", "Application"),
-                ("supportReason", "Support Reason"),
-                ("fileStatus", "File Status"),
-            )
-            if not str(combined_draft.get(key) or "").strip()
-        ]
 
         can_submit = bool(args.get("submit")) and len(missing_required) == 0
         if can_submit:
@@ -1191,7 +1399,10 @@ def execute_tool(
             "page": "/new",
             "prefilled": prefill,
             "current_draft": combined_draft,
+            "next_missing_field": next_missing["label"] if next_missing else None,
+            "focused_field": focus_field,
             "missing_required": missing_required,
+            "validation_warnings": validation_warnings,
             "available_dropdown_options": context.visible_metrics.get("form_options") or context.available_filters,
         }
 

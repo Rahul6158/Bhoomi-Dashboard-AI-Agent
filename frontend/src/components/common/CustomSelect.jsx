@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronDown, Check } from 'lucide-react';
 
 export function CustomSelect({
@@ -9,66 +9,59 @@ export function CustomSelect({
   hasError = false,
   allowEmpty = true,
   compact = false,
-  highlighted = false,
-  forceOpen = false,
-  onClose,
+  isOpen,
+  onOpenChange,
 }) {
-  const [open, setOpen] = useState(false);
+  const [internalOpen, setInternalOpen] = useState(false);
   const [alignRight, setAlignRight] = useState(false);
   const [openUp, setOpenUp] = useState(false);
   const [maxListHeight, setMaxListHeight] = useState(256);
   const containerRef = useRef(null);
 
-  const openMenu = () => {
-    if (containerRef.current) {
-      const rect = containerRef.current.getBoundingClientRect();
-      setAlignRight(window.innerWidth - rect.left < 340);
-      const spaceBelow = window.innerHeight - rect.bottom;
-      const spaceAbove = rect.top;
-      const shouldOpenUp = spaceBelow < 220 && spaceAbove > spaceBelow;
-      setOpenUp(shouldOpenUp);
-      const available = shouldOpenUp ? spaceAbove : spaceBelow;
-      setMaxListHeight(Math.min(256, Math.max(120, Math.floor(available - 16))));
-    }
-    setOpen(true);
-  };
+  const open = isOpen !== undefined ? Boolean(isOpen) : internalOpen;
+
+  const setOpenState = useCallback(
+    (next) => {
+      const resolved = typeof next === 'function' ? next(open) : next;
+      if (isOpen === undefined) {
+        setInternalOpen(resolved);
+      }
+      onOpenChange?.(resolved);
+    },
+    [isOpen, onOpenChange, open]
+  );
 
   useEffect(() => {
-    if (forceOpen) {
-      openMenu();
-    } else {
-      setOpen(false);
-    }
-  }, [forceOpen]);
+    if (!open || !containerRef.current) return;
+    const rect = containerRef.current.getBoundingClientRect();
+    setAlignRight(window.innerWidth - rect.left < 340);
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const spaceAbove = rect.top;
+    const shouldOpenUp = spaceBelow < 220 && spaceAbove > spaceBelow;
+    setOpenUp(shouldOpenUp);
+    const available = shouldOpenUp ? spaceAbove : spaceBelow;
+    setMaxListHeight(Math.min(256, Math.max(120, Math.floor(available - 16))));
+  }, [open, setOpenState]);
 
   useEffect(() => {
-    const onCloseAll = () => setOpen(false);
-    window.addEventListener('civit:close-dropdowns', onCloseAll);
-    return () => window.removeEventListener('civit:close-dropdowns', onCloseAll);
-  }, []);
+    if (isOpen && containerRef.current) {
+      containerRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, [isOpen]);
 
   const toggleOpen = () => {
-    if (!open) {
-      openMenu();
-    } else {
-      setOpen(false);
-      onClose?.();
-    }
+    setOpenState((prev) => !prev);
   };
 
   useEffect(() => {
     if (!open) return;
     const handleClickOutside = (e) => {
       if (containerRef.current && !containerRef.current.contains(e.target)) {
-        setOpen(false);
-        onClose?.();
+        setOpenState(false);
       }
     };
     const handleKeyDown = (e) => {
-      if (e.key === 'Escape') {
-        setOpen(false);
-        onClose?.();
-      }
+      if (e.key === 'Escape') setOpenState(false);
     };
     document.addEventListener('mousedown', handleClickOutside);
     document.addEventListener('keydown', handleKeyDown);
@@ -76,7 +69,7 @@ export function CustomSelect({
       document.removeEventListener('mousedown', handleClickOutside);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [open, onClose]);
+  }, [open, setOpenState]);
 
   const normalized = options.map((opt) =>
     typeof opt === 'string' ? { value: opt, label: opt } : opt
@@ -95,11 +88,9 @@ export function CustomSelect({
         } font-normal text-left transition-all cursor-pointer focus:outline-none ${
           hasError
             ? 'border-red-400 bg-red-50/40'
-            : highlighted
-              ? 'border-blue-500 bg-blue-50/40 ring-2 ring-blue-500/30'
-              : open
-                ? 'border-slate-900 bg-white ring-2 ring-slate-900/10'
-                : 'border-slate-200 bg-white hover:border-slate-300'
+            : open
+              ? 'border-slate-900 bg-white ring-2 ring-slate-900/10'
+              : 'border-slate-200 bg-white hover:border-slate-300'
         }`}
       >
         <span className={`truncate ${selectedItem ? 'text-[#141414] font-medium' : 'text-slate-400'}`}>
@@ -128,8 +119,7 @@ export function CustomSelect({
               aria-selected={!value}
               onClick={() => {
                 onChange('');
-                setOpen(false);
-                onClose?.();
+                setOpenState(false);
               }}
               className={`px-3.5 py-2 text-sm cursor-pointer flex items-center justify-between gap-2 transition-colors ${
                 !value
@@ -149,8 +139,7 @@ export function CustomSelect({
                 aria-selected={isSelected}
                 onClick={() => {
                   onChange(opt.value);
-                  setOpen(false);
-                  onClose?.();
+                  setOpenState(false);
                 }}
                 className={`px-3.5 py-2 text-sm cursor-pointer flex items-center justify-between gap-3 transition-colors ${
                   isSelected

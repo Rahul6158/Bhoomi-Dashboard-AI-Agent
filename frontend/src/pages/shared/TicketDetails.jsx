@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, Eye, GitBranch, History, Loader2, Pencil, Save, X } from 'lucide-react';
+import { ArrowLeft, ChevronDown, Eye, GitBranch, History, Loader2, Pencil, Save, X } from 'lucide-react';
 import { api } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
@@ -19,7 +19,7 @@ export function TicketDetails() {
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [form, setForm] = useState(null);
-  const pendingPrefillRef = useRef(null);
+  const [expandedRelatedIds, setExpandedRelatedIds] = useState({});
 
   const options = dropdowns?.options || {};
   const employees = dropdowns?.employees || [];
@@ -29,14 +29,7 @@ export function TicketDetails() {
     try {
       const res = await api.getTicketDetails(decodeURIComponent(recordId));
       setDetails(res);
-      if (pendingPrefillRef.current) {
-        setForm({ ...(res.record || {}), ...pendingPrefillRef.current });
-        setEditing(true);
-        toast.info('Civit opened Edit Mode with your updates pre-filled. Review and save.');
-        pendingPrefillRef.current = null;
-      } else {
-        setForm(res.record);
-      }
+      setForm(res.record);
     } catch (err) {
       toast.error(err.message || 'Failed to load file details.');
     } finally {
@@ -47,38 +40,6 @@ export function TicketDetails() {
   useEffect(() => {
     loadDetails();
   }, [loadDetails]);
-
-  useEffect(() => {
-    const applyPrefill = (actions) => {
-      if (!Array.isArray(actions)) return;
-      for (const act of actions) {
-        if (act.type === 'prefill_ticket_update' && act.payload) {
-          if (form) {
-            setForm((prev) => ({ ...(prev || {}), ...act.payload }));
-            setEditing(true);
-            toast.info('Civit opened Edit Mode with your updates pre-filled. Review and save.');
-          } else {
-            pendingPrefillRef.current = { ...(pendingPrefillRef.current || {}), ...act.payload };
-          }
-        }
-      }
-    };
-
-    if (Array.isArray(window.__bhoomiPendingActions) && window.__bhoomiPendingActions.length > 0) {
-      const remaining = [];
-      const mine = [];
-      for (const a of window.__bhoomiPendingActions) {
-        if (a.type === 'prefill_ticket_update') mine.push(a);
-        else remaining.push(a);
-      }
-      window.__bhoomiPendingActions = remaining;
-      if (mine.length > 0) applyPrefill(mine);
-    }
-
-    const onUiActions = (e) => applyPrefill(e.detail);
-    window.addEventListener('bhoomi:ui-actions', onUiActions);
-    return () => window.removeEventListener('bhoomi:ui-actions', onUiActions);
-  }, [form, toast]);
 
   const handleSave = async (e) => {
     e.preventDefault();
@@ -137,93 +98,6 @@ export function TicketDetails() {
     return formatDurationHours(Number(hrsVal));
   };
 
-  const slaBreakdown = computeSLAPreview(
-    r.startDate,
-    r.startTime,
-    r.endDate,
-    r.endTime,
-    r.fileStatus,
-    dropdowns?.slaBands || [],
-    r.fileSentDate
-  );
-
-  const scrutinyHours =
-    r.sentToEndHours !== '' && r.sentToEndHours !== null && r.sentToEndHours !== undefined
-      ? Number(r.sentToEndHours)
-      : slaBreakdown.scrutinySla?.hours ?? null;
-  const resolutionHours =
-    r.supportHours !== '' && r.supportHours !== null && r.supportHours !== undefined
-      ? Number(r.supportHours)
-      : slaBreakdown.resolutionSla?.hours ?? null;
-
-  const scrutinyLabel = slaBreakdown.scrutinySla?.slaLabel || r.sla || '—';
-  const resolutionLabel = slaBreakdown.resolutionSla?.slaLabel || r.sla || '—';
-
-  const effectiveHours =
-    r.totalHours !== '' && r.totalHours !== null && r.totalHours !== undefined
-      ? Number(r.totalHours)
-      : r.computedHours !== null && r.computedHours !== undefined
-        ? Number(r.computedHours)
-        : null;
-  const slaDaysText = formatDurationDaysHours(effectiveHours);
-
-  const scrutinyCompliant =
-    slaBreakdown.scrutinySla?.compliant !== null && slaBreakdown.scrutinySla?.compliant !== undefined
-      ? slaBreakdown.scrutinySla.compliant
-      : scrutinyHours !== null
-        ? scrutinyHours <= 8
-        : r.slaCompliant;
-  const resolutionCompliant =
-    slaBreakdown.resolutionSla?.compliant !== null && slaBreakdown.resolutionSla?.compliant !== undefined
-      ? slaBreakdown.resolutionSla.compliant
-      : resolutionHours !== null
-        ? resolutionHours <= 8
-        : r.slaCompliant;
-
-  const toneForCompliant = (compliant) =>
-    compliant === false
-      ? 'border-red-200 bg-red-50/60 text-red-700'
-      : compliant === true
-        ? 'border-emerald-200 bg-emerald-50/60 text-emerald-800'
-        : 'border-amber-200 bg-amber-50/50 text-amber-800';
-
-  const pillToneForCompliant = (compliant) =>
-    compliant === false
-      ? 'border-red-200 bg-red-50 text-red-700'
-      : compliant === true
-        ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-        : 'border-slate-200 bg-slate-50 text-slate-700';
-
-  const highlightCards = [
-    {
-      label: 'File Number',
-      value: r.fileNo || '—',
-      cls: 'border-blue-200 bg-blue-50/50 text-blue-900',
-    },
-    {
-      label: 'Support Reason (Issue)',
-      value: r.supportReason || '—',
-      cls: 'border-indigo-200 bg-indigo-50/50 text-indigo-950',
-    },
-    {
-      label: 'Handled By',
-      value: r.supportedBy || '—',
-      cls: 'border-slate-300 bg-slate-50 text-slate-900',
-    },
-    {
-      label: 'Scrutiny SLA',
-      value: formatDurationDaysHours(scrutinyHours),
-      sub: scrutinyLabel,
-      cls: toneForCompliant(scrutinyCompliant),
-    },
-    {
-      label: 'Resolution SLA',
-      value: formatDurationDaysHours(resolutionHours),
-      sub: resolutionLabel,
-      cls: toneForCompliant(resolutionCompliant),
-    },
-  ];
-
   const formatTime12h = (timeStr) => {
     if (!timeStr) return '—';
     const [hRaw, mRaw] = String(timeStr).split(':');
@@ -235,24 +109,99 @@ export function TicketDetails() {
     return `${String(h12).padStart(2, '0')}:${String(m).padStart(2, '0')} ${period}`;
   };
 
-  const fields = [
-    ['Permit Type', r.permitType || '—'],
-    ['Proposal Category', r.proposalCategory || '—'],
-    ['Application', r.application || '—'],
-    ['File Status', r.fileStatus || '—'],
-    ['File Sent to Scrutiny Date', r.fileSentDate || '—'],
-    ['File Assigned to Console', r.fileAssignedConsole || '—'],
-    ['Start Date', r.startDate || '—'],
-    ['Start Time', formatTime12h(r.startTime)],
-    ['End Date', r.endDate || '—'],
-    ['End Time', formatTime12h(r.endTime)],
-    ['Scrutiny SLA (Sent → End)', `${formatDurationDaysHours(scrutinyHours)} · ${scrutinyLabel}`],
-    ['Resolution SLA (Start → End)', `${formatDurationDaysHours(resolutionHours)} · ${resolutionLabel}`],
-    ['Resubmission Count', String(r.resubmissionCount ?? 0)],
-    ['Assigned To', r.assignedTo || '—'],
-    ['Activity Type', r.activityType || 'Initial'],
-    ['Parent Record ID', r.parentRecordId || '—'],
-  ];
+  const toneForCompliant = (compliant) =>
+    compliant === false
+      ? 'border-red-200 bg-red-50/60 text-red-700'
+      : compliant === true
+        ? 'border-emerald-200 bg-emerald-50/60 text-emerald-800'
+        : 'border-amber-200 bg-amber-50/50 text-amber-800';
+
+  const buildRecordViewData = (rec) => {
+    const sla = computeSLAPreview(
+      rec.startDate,
+      rec.startTime,
+      rec.endDate,
+      rec.endTime,
+      rec.fileStatus,
+      dropdowns?.slaBands || [],
+      rec.fileSentDate
+    );
+    const sHours =
+      rec.sentToEndHours !== '' && rec.sentToEndHours !== null && rec.sentToEndHours !== undefined
+        ? Number(rec.sentToEndHours)
+        : sla.scrutinySla?.hours ?? null;
+    const rHours =
+      rec.supportHours !== '' && rec.supportHours !== null && rec.supportHours !== undefined
+        ? Number(rec.supportHours)
+        : sla.resolutionSla?.hours ?? null;
+    const sLabel = sla.scrutinySla?.slaLabel || rec.sla || '—';
+    const rLabel = sla.resolutionSla?.slaLabel || rec.sla || '—';
+    const sCompliant =
+      sla.scrutinySla?.compliant !== null && sla.scrutinySla?.compliant !== undefined
+        ? sla.scrutinySla.compliant
+        : sHours !== null
+          ? sHours <= 8
+          : rec.slaCompliant;
+    const rCompliant =
+      sla.resolutionSla?.compliant !== null && sla.resolutionSla?.compliant !== undefined
+        ? sla.resolutionSla.compliant
+        : rHours !== null
+          ? rHours <= 8
+          : rec.slaCompliant;
+
+    const cards = [
+      {
+        label: 'File Number',
+        value: rec.fileNo || '—',
+        cls: 'border-blue-200 bg-blue-50/50 text-blue-900',
+      },
+      {
+        label: 'Support Reason (Issue)',
+        value: rec.supportReason || '—',
+        cls: 'border-indigo-200 bg-indigo-50/50 text-indigo-950',
+      },
+      {
+        label: 'Handled By',
+        value: rec.supportedBy || '—',
+        cls: 'border-slate-300 bg-slate-50 text-slate-900',
+      },
+      {
+        label: 'Total Scrutiny SLA',
+        value: formatDurationDaysHours(sHours),
+        sub: sLabel,
+        cls: toneForCompliant(sCompliant),
+      },
+      {
+        label: 'Actual Scrutiny SLA',
+        value: formatDurationDaysHours(rHours),
+        sub: rLabel,
+        cls: toneForCompliant(rCompliant),
+      },
+    ];
+
+    const recordFields = [
+      ['Permit Type', rec.permitType || '—'],
+      ['Proposal Category', rec.proposalCategory || '—'],
+      ['Application', rec.application || '—'],
+      ['File Status', rec.fileStatus || '—'],
+      ['File Sent to Scrutiny Date', rec.fileSentDate || '—'],
+      ['File Assigned to Console', rec.fileAssignedConsole || '—'],
+      ['Start Date', rec.startDate || '—'],
+      ['Start Time', formatTime12h(rec.startTime)],
+      ['End Date', rec.endDate || '—'],
+      ['End Time', formatTime12h(rec.endTime)],
+      ['Total Scrutiny SLA (Sent → End)', `${formatDurationDaysHours(sHours)} · ${sLabel}`],
+      ['Actual Scrutiny SLA (Start → End)', `${formatDurationDaysHours(rHours)} · ${rLabel}`],
+      ['Resubmission Count', String(rec.resubmissionCount ?? 0)],
+      ['Assigned To', rec.assignedTo || '—'],
+      ['Activity Type', rec.activityType || 'Initial'],
+      ['Parent Record ID', rec.parentRecordId || '—'],
+    ];
+
+    return { cards, recordFields, sHours, rHours };
+  };
+
+  const { cards: highlightCards, recordFields: fields } = buildRecordViewData(r);
 
   return (
     <div className="w-full max-w-[1440px] mx-auto space-y-4">
@@ -287,12 +236,12 @@ export function TicketDetails() {
                 Remarks:
               </span>
               <span className="text-xs font-semibold text-amber-950 break-words">
-                {r.remarks || 'No remarks recorded.'}
+                {r.remarks || ''}
               </span>
             </div>
             {r.pendingAgingHours !== null && r.pendingAgingHours !== undefined && (
-              <span className="text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-200 px-3 py-1 rounded-full shrink-0">
-                Pending Aging: {r.pendingAgingHours} hrs
+              <span className="text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-200 px-3 py-1 rounded-full shrink-0 whitespace-nowrap">
+                Pending Aging: {formatDurationHours(r.pendingAgingHours)}
               </span>
             )}
             {!editing ? (
@@ -485,73 +434,154 @@ export function TicketDetails() {
         )}
       </div>
 
-      {/* Bottom 2-Column Row: Related Activities & Audit Logs */}
+      {/* Related Files & Audit Logs */}
       {!editing && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
-          {/* Related Support Activities */}
+        <div className="space-y-4">
+          {/* Related Files Table */}
           <div className="bg-white rounded-xl border border-[#E7E0D3] shadow-xs overflow-hidden flex flex-col">
             <div className="px-4 py-3 border-b border-slate-200 flex items-center gap-2">
               <GitBranch className="h-4 w-4 text-blue-600" />
               <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
-                Related File Activities ({relatedActivities.length})
+                Related Files ({relatedActivities.length})
               </h3>
             </div>
             {relatedActivities.length === 0 ? (
-              <div className="p-4 text-xs text-slate-500">No linked activities found for this file.</div>
+              <div className="p-4 text-xs text-slate-500">No linked records found for this file.</div>
             ) : (
-              <div className="overflow-x-auto max-h-56 overflow-y-auto">
+              <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
                   <thead className="bg-slate-50 text-[11px] uppercase text-slate-500 border-b border-slate-200 sticky top-0">
                     <tr>
-                      <th className="px-3 py-2 font-semibold">Activity</th>
-                      <th className="px-3 py-2 font-semibold">By</th>
-                      <th className="px-3 py-2 font-semibold">Status</th>
-                      <th className="px-3 py-2 font-semibold">Scrutiny SLA</th>
-                      <th className="px-3 py-2 font-semibold">Resolution SLA</th>
-                      <th className="px-3 py-2 font-semibold text-right">Action</th>
+                      <th className="px-3 py-2 font-semibold whitespace-nowrap">Record ID</th>
+                      <th className="px-3 py-2 font-semibold whitespace-nowrap">Activity</th>
+                      <th className="px-3 py-2 font-semibold whitespace-nowrap">Date</th>
+                      <th className="px-3 py-2 font-semibold whitespace-nowrap">Time</th>
+                      <th className="px-3 py-2 font-semibold whitespace-nowrap">Handled By</th>
+                      <th className="px-3 py-2 font-semibold">Support Reason</th>
+                      <th className="px-3 py-2 font-semibold whitespace-nowrap">Status</th>
+                      <th className="px-3 py-2 font-semibold whitespace-nowrap">Total Scrutiny SLA</th>
+                      <th className="px-3 py-2 font-semibold whitespace-nowrap">Actual Scrutiny SLA</th>
+                      <th className="px-3 py-2 font-semibold">Remarks</th>
+                      <th className="px-3 py-2 font-semibold text-right whitespace-nowrap">Action</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {relatedActivities.map((act) => {
-                      const actSla = computeSLAPreview(
-                        act.startDate,
-                        act.startTime,
-                        act.endDate,
-                        act.endTime,
-                        act.fileStatus,
-                        dropdowns?.slaBands || [],
-                        act.fileSentDate
-                      );
-                      const actScrutinyHrs =
-                        act.sentToEndHours !== '' && act.sentToEndHours !== null && act.sentToEndHours !== undefined
-                          ? Number(act.sentToEndHours)
-                          : actSla.scrutinySla?.hours ?? null;
-                      const actResolutionHrs =
-                        act.supportHours !== '' && act.supportHours !== null && act.supportHours !== undefined
-                          ? Number(act.supportHours)
-                          : actSla.resolutionSla?.hours ?? null;
+                      const { cards: actCards, recordFields: actFields, sHours: actScrutinyHrs, rHours: actResolutionHrs } =
+                        buildRecordViewData(act);
+                      const timeRange =
+                        act.startTime || act.endTime
+                          ? `${formatTime12h(act.startTime)} – ${formatTime12h(act.endTime)}`
+                          : '—';
+                      const isExpanded = Boolean(expandedRelatedIds[act.recordId]);
+                      const toggleRelated = () =>
+                        setExpandedRelatedIds((prev) => ({
+                          ...prev,
+                          [act.recordId]: !prev[act.recordId],
+                        }));
                       return (
-                        <tr key={act.recordId} className="hover:bg-slate-50">
-                          <td className="px-3 py-2 font-medium text-slate-800 whitespace-nowrap">{act.activityType || 'Initial'}</td>
-                          <td className="px-3 py-2 text-slate-600 whitespace-nowrap">{act.supportedBy}</td>
-                          <td className="px-3 py-2 whitespace-nowrap"><StatusBadge status={act.fileStatus} /></td>
-                          <td className="px-3 py-2 whitespace-nowrap text-slate-700 font-medium">
-                            {formatDurationDaysHours(actScrutinyHrs)}
-                          </td>
-                          <td className="px-3 py-2 whitespace-nowrap text-slate-700 font-medium">
-                            {formatDurationDaysHours(actResolutionHrs)}
-                          </td>
-                          <td className="px-3 py-2 text-right whitespace-nowrap">
-                            <Link
-                              to={`/tickets/${encodeURIComponent(act.recordId)}`}
-                              title="View details"
-                              aria-label="View details"
-                              className="inline-flex items-center justify-center h-7 w-7 rounded-lg text-blue-600 hover:bg-blue-50 hover:text-blue-700 transition-colors"
-                            >
-                              <Eye className="h-4 w-4" />
-                            </Link>
-                          </td>
-                        </tr>
+                        <Fragment key={act.recordId}>
+                          <tr
+                            onClick={toggleRelated}
+                            className={`cursor-pointer transition-colors ${isExpanded ? 'bg-blue-50/70' : 'hover:bg-[#FAF7F2]'}`}
+                          >
+                            <td className="px-3 py-2 font-mono text-[11px] font-semibold text-blue-700 whitespace-nowrap">
+                              <span className="inline-flex items-center gap-1">
+                                <ChevronDown className={`h-3.5 w-3.5 text-slate-400 transition-transform ${isExpanded ? '' : '-rotate-90'}`} />
+                                {act.recordId}
+                              </span>
+                            </td>
+                            <td className="px-3 py-2 font-medium text-slate-800 whitespace-nowrap">{act.activityType || 'Initial'}</td>
+                            <td className="px-3 py-2 text-slate-600 whitespace-nowrap tabular-nums">{act.startDate || '—'}</td>
+                            <td className="px-3 py-2 text-slate-600 whitespace-nowrap tabular-nums">{timeRange}</td>
+                            <td className="px-3 py-2 font-medium text-slate-800 whitespace-nowrap">{act.supportedBy || '—'}</td>
+                            <td className="px-3 py-2 text-slate-700 max-w-[200px] truncate" title={act.supportReason || '—'}>
+                              {act.supportReason || '—'}
+                            </td>
+                            <td className="px-3 py-2 whitespace-nowrap"><StatusBadge status={act.fileStatus} /></td>
+                            <td className="px-3 py-2 whitespace-nowrap text-slate-700 font-medium">
+                              {formatDurationDaysHours(actScrutinyHrs)}
+                            </td>
+                            <td className="px-3 py-2 whitespace-nowrap text-slate-700 font-medium">
+                              {formatDurationDaysHours(actResolutionHrs)}
+                            </td>
+                            <td className="px-3 py-2 text-slate-600 max-w-[220px] truncate" title={act.remarks || ''}>
+                              {act.remarks || ''}
+                            </td>
+                            <td className="px-3 py-2 text-right whitespace-nowrap">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  toggleRelated();
+                                }}
+                                title={isExpanded ? 'Hide details' : 'View details'}
+                                aria-label={isExpanded ? 'Hide details' : 'View details'}
+                                className={`inline-flex items-center justify-center h-7 w-7 rounded-lg transition-colors cursor-pointer ${
+                                  isExpanded
+                                    ? 'bg-blue-600 text-white'
+                                    : 'text-blue-600 hover:bg-blue-50 hover:text-blue-700'
+                                }`}
+                              >
+                                <Eye className="h-4 w-4" />
+                              </button>
+                            </td>
+                          </tr>
+                          {isExpanded && (
+                            <tr className="bg-blue-50/40">
+                              <td colSpan={11} className="p-4">
+                                <div className="bg-white rounded-xl border border-[#E7E0D3] p-5 shadow-xs space-y-4">
+                                  <div className="border-b border-slate-200 pb-3 flex flex-wrap items-center justify-between gap-3">
+                                    <div className="shrink-0">
+                                      <h4 className="text-base font-bold tracking-tight text-slate-900">
+                                        File No: {act.fileNo || r.fileNo}
+                                      </h4>
+                                      <p className="text-xs text-slate-500 font-mono">
+                                        Ticket No: {act.ticketNo || '—'} · Record ID: {act.recordId}
+                                      </p>
+                                    </div>
+                                    <div className="flex flex-wrap items-center justify-end gap-2">
+                                      <div className="max-w-md rounded-lg bg-amber-50 border border-amber-300 px-3.5 py-1.5 shadow-xs">
+                                        <span className="text-[10px] font-bold uppercase tracking-wider text-amber-800 mr-1.5">
+                                          Remarks:
+                                        </span>
+                                        <span className="text-xs font-semibold text-amber-950 break-words">
+                                          {act.remarks || ''}
+                                        </span>
+                                      </div>
+                                      <Link
+                                        to={`/tickets/${encodeURIComponent(act.recordId)}`}
+                                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 shadow-xs shrink-0"
+                                      >
+                                        <Pencil className="h-3.5 w-3.5" />
+                                        Edit
+                                      </Link>
+                                    </div>
+                                  </div>
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                                    {actCards.map((hc) => (
+                                      <div key={hc.label} className={`rounded-xl border px-4 py-3 ${hc.cls}`}>
+                                        <div className="text-[11px] font-bold uppercase tracking-wider opacity-75">
+                                          {hc.label}
+                                        </div>
+                                        <div className="text-sm font-bold mt-1 break-words">{hc.value}</div>
+                                        {hc.sub && <div className="text-[11px] font-semibold mt-0.5 opacity-85">{hc.sub}</div>}
+                                      </div>
+                                    ))}
+                                  </div>
+                                  <dl className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
+                                    {actFields.map(([lbl, val]) => (
+                                      <div key={lbl} className="rounded-lg border border-slate-100 bg-slate-50/60 px-3.5 py-2">
+                                        <dt className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">{lbl}</dt>
+                                        <dd className="mt-0.5 text-sm font-semibold text-slate-900 break-words">{val}</dd>
+                                      </div>
+                                    ))}
+                                  </dl>
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+                        </Fragment>
                       );
                     })}
                   </tbody>

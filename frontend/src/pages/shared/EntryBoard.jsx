@@ -11,7 +11,7 @@ export function EntryBoard() {
       {/* Compact Single-Row Header & Sub-Tab Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2.5 shrink-0">
         <div>
-          <h2 className="text-xl font-bold text-[#141414] tracking-tight leading-tight">Data Management</h2>
+          <h2 className="text-xl font-bold text-[#141414] tracking-tight leading-tight">Data Entry</h2>
           <p className="text-xs text-[#57534E]">
             Log a new application entry or update an existing application record.
           </p>

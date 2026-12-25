@@ -1,83 +1,95 @@
-# Bhoomi Dashboard & DashTalk AI Agent
+# Scrutiny Support Management System
 
-A full-stack analytics, SLA tracking, and operations management dashboard (**APDPMS Scrutiny Management Portal**) integrated with **DashTalk** (`dashtalk-agent`), a conversational and voice AI assistant powered by FastAPI and Gemini.
+A full-stack, production-oriented web application for managing, monitoring, and analyzing scrutiny support tickets, synchronized with an existing Google Spreadsheet via Google Apps Script.
+
+## Architecture
+
+- **Frontend**: React.js + Vite + Tailwind CSS + Recharts + React Router + Lucide React + SheetJS (`xlsx`)
+- **Backend**: Google Apps Script Web App (`backend/*.gs`)
+- **Database**: Existing Google Spreadsheet (`Scrutiny_Records` + `Employees`, `Dropdown_Master`, `Audit_Log`, `SLA_Config`, `Dashboard_Data`)
+- **Authentication**: Google Identity Services (ID Token) verified server-side in `Auth.gs` against `Employees` sheet
 
 ## Project Structure
 
 ```text
-├── apps_script/
-│   └── Code.gs                  # Google Apps Script connector for Google Sheets sync
-├── backend/                     # FastAPI + Gemini AI Agent (dashtalk-agent)
-│   ├── app/
-│   │   ├── agent/               # Gemini orchestrator
-│   │   ├── analytics/           # Query engine, comparisons, investigations, chart builder
-│   │   ├── api/                 # assistant, voice, analytics routers
-│   │   ├── integrations/        # Thread-safe TTL-cached Google Sheets store
-│   │   ├── middleware/          # Auth, rate limiting, request ID & latency logging
-│   │   ├── models/              # Pydantic request/response schemas
-│   │   ├── providers/           # Pluggable DashboardDataProvider & GoogleSheetsProvider
-│   │   ├── tools/               # Agent tool registry (read, UI actions, write confirmations)
-│   │   ├── config.py            # Environment-driven settings
-│   │   └── main.py              # FastAPI entrypoint
-│   ├── tests/                   # Backend unit tests
-│   ├── pyproject.toml
-│   ├── requirements.txt
-│   └── README.md
-├── frontend/                    # React 19 + Vite + Tailwind CSS v4 + ECharts/Recharts
-│   ├── public/                  # Static assets (favicon.svg, icons.svg)
-│   ├── scripts/                 # Apps Script single-file bundler (build-apps-script.mjs)
-│   └── src/
-│       ├── auth/                # Role definitions & route helpers
-│       ├── components/          # Assistant panel, EChart, Auth, Layout & common UI
-│       ├── context/             # AuthContext & ToastContext
-│       ├── dashboards/          # Role-specific dashboards (admin, officer, reviewer, viewer)
-│       ├── firebase/            # Firebase configuration
-│       ├── pages/               # Login, admin, team, and shared pages
-│       ├── services/            # Backend & Apps Script API client
-│       └── utils/               # Export & SLA preview helpers
-├── data/                        # Reference CSV data exports
-├── docs/                        # Architecture, audit report, backend guide & design mockup
-└── deploy-gas.ps1               # PowerShell helper for Google Apps Script deployment
+├── backend/
+│   ├── Config.gs          # Sheet names, headers, SLA defaults, response helpers
+│   ├── DatabaseInit.gs    # Idempotent spreadsheet inspection & safe initialization
+│   ├── Auth.gs            # Server-side Google ID token verification & RBAC
+│   ├── SLA.gs             # Configurable SLA calculation & pending aging engine
+│   ├── Audit.gs           # Audit_Log recording & history retrieval
+│   ├── Employees.gs       # Employees directory & Dropdown_Master with caching
+│   ├── Records.gs         # CRUD, duplicate guard, linked activities, search & pagination
+│   ├── Analytics.gs       # KPIs, 10-chart data, employee analytics, SLA & exports
+│   └── Code.gs            # Web App router (doGet / doPost) & setupSystemWithFirstAdmin()
+└── frontend/
+    ├── .env.example       # Environment variable template
+    ├── vercel.json        # SPA routing configuration for Vercel
+    └── src/
+        ├── context/       # AuthContext & ToastContext
+        ├── services/      # Apps Script API client
+        ├── utils/         # SLA preview & CSV/Excel export helpers
+        ├── components/    # AppLayout, ProtectedRoute, KpiCard, ChartCard, Badges
+        └── pages/         # Team Portal, Admin Portal, Shared Ticket Details, Login
 ```
 
-## Quick Start
+## 1. Google Apps Script Backend Setup
 
-### 1. Backend (`dashtalk-agent`)
+1. Open [Google Apps Script](https://script.google.com/) and create a new project.
+2. Create script files matching each `.gs` file in `backend/` (`Config`, `DatabaseInit`, `Auth`, `SLA`, `Audit`, `Employees`, `Records`, `Analytics`, `Code`) and paste the corresponding code.
+3. In Apps Script **Project Settings -> Script Properties**, add:
+   - `SCRUTINY_SPREADSHEET_ID`: Your existing Google Spreadsheet ID (from the spreadsheet URL).
+   - `GOOGLE_CLIENT_ID`: Your Google OAuth 2.0 Web Client ID (see Step 2).
+4. In the Apps Script editor, select `setupSystemWithFirstAdmin` from the function dropdown and click **Run**:
+   - This safely inspects `Scrutiny_Records`, preserves all 20 original columns and existing rows, appends missing system columns (`Record ID`, `Parent Record ID`, `Activity Type`, `Created At`, `Updated At`, `Created By`, `Updated By`), backfills `Record ID` for historical rows, creates `Employees`, `Dropdown_Master`, `Audit_Log`, `SLA_Config`, and `Dashboard_Data` if missing, and registers your Google account as the first `ADMIN`.
+5. Click **Deploy -> New deployment -> Web app**:
+   - Execute as: **Me**
+   - Who has access: **Anyone** (authentication is enforced by `Auth.gs` via verified Google ID tokens on every `doPost` call).
+   - Copy the **Web app URL** (ends with `/exec`).
 
-```powershell
-cd backend
-pip install -r requirements.txt
-# Configure backend/.env (GEMINI_API_KEY, GOOGLE_SHEET_SCRIPT_URL, etc.)
-python -m uvicorn app.main:app --host 0.0.0.0 --port 8000
-```
+## 2. Google OAuth 2.0 Client ID Setup
 
-Run backend tests:
+1. Open [Google Cloud Console -> Credentials](https://console.cloud.google.com/apis/credentials).
+2. Create an **OAuth 2.0 Client ID** (Application type: **Web application**).
+3. Add **Authorized JavaScript origins**:
+   - `http://localhost:5173` (local development)
+   - `https://your-vercel-domain.vercel.app` (production)
+4. Copy the Client ID into both:
+   - Apps Script Script Property `GOOGLE_CLIENT_ID`
+   - Frontend `.env` as `VITE_GOOGLE_CLIENT_ID`
 
-```powershell
-cd backend
-python -m unittest discover -s tests -v
-```
+## 3. Frontend Setup & Local Development
 
-### 2. Frontend
-
-```powershell
+```bash
 cd frontend
+cp .env.example .env
+```
+
+Edit `frontend/.env`:
+
+```env
+VITE_APPS_SCRIPT_URL=https://script.google.com/macros/s/YOUR_DEPLOYMENT_ID/exec
+VITE_GOOGLE_CLIENT_ID=YOUR_GOOGLE_CLIENT_ID.apps.googleusercontent.com
+```
+
+Run locally:
+
+```bash
 npm install
-# Configure frontend/.env (see frontend/.env.example)
 npm run dev
 ```
 
 Build for production:
 
-```powershell
-cd frontend
+```bash
 npm run build
 ```
 
-## Documentation
+## 4. Deploying Frontend to Vercel
 
-- [AI Agent Complete A-to-Z Documentation](docs/AI_AGENT_DOCUMENTATION.md)
-- [Backend Guide](docs/backend-guide.md)
-- [Architecture](docs/architecture.md)
-- [Project Documentation](docs/PROJECT_DOCUMENTATION.md)
-- [Audit Report](docs/AUDIT_REPORT.md)
+1. Import the `frontend/` directory into [Vercel](https://vercel.com/).
+2. Framework Preset: **Vite**.
+3. Add Environment Variables in Vercel Project Settings:
+   - `VITE_APPS_SCRIPT_URL`
+   - `VITE_GOOGLE_CLIENT_ID`
+4. Deploy. `frontend/vercel.json` handles SPA client-side routing automatically.

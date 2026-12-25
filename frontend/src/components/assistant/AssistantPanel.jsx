@@ -15,25 +15,24 @@ import {
 import { EChart } from './EChart';
 import './assistant.css';
 
-const SUGGESTIONS = [
-  'What are the top scrutiny support reasons?',
-  'Compare Riya and Sebi',
-  'Filter to Layout permits',
-  'Show files by Permit Type as a pie chart',
-];
-
 const SPEECH_LANGUAGES = [
   { code: 'en-US', label: 'English' },
   { code: 'te-IN', label: 'Telugu (తెలుగు)' },
-  { code: 'hi-IN', label: 'Hindi (हिन्दी)' },
-  { code: 'ta-IN', label: 'Tamil (தமிழ்)' },
-  { code: 'kn-IN', label: 'Kannada (ಕನ್ನಡ)' },
-  { code: 'ml-IN', label: 'Malayalam (മലയാളം)' },
-  { code: 'mr-IN', label: 'Marathi (मराठी)' },
-  { code: 'es-ES', label: 'Spanish' },
 ];
 
-const API_BASE = (import.meta.env.VITE_BACKEND_URL || '').replace(/\/$/, '');
+const API_BASE = (() => {
+  const explicit = (import.meta.env.VITE_BACKEND_URL || '').trim();
+  if (explicit) return explicit.replace(/\/$/, '');
+  const apiUrl = (import.meta.env.VITE_API_URL || '').trim();
+  if (apiUrl) {
+    try {
+      return new URL(apiUrl).origin;
+    } catch {
+      // ignore invalid URL
+    }
+  }
+  return 'http://127.0.0.1:8000';
+})();
 
 function getApiUrl(path) {
   return API_BASE ? `${API_BASE}${path}` : path;
@@ -83,6 +82,7 @@ function cleanTextForSpeech(text) {
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
     .replace(/[`*_~#>]/g, ' ')
     .replace(/^\s*[-•]\s+/gm, '')
+    .replace(/\bAPDPMS\b/gi, 'A P D P M S')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -124,13 +124,80 @@ function pickSmoothVoice(voices, lang) {
   return [...pool].sort((a, b) => scoreVoice(b) - scoreVoice(a))[0] || null;
 }
 
+function CivitRobot({ state = 'idle', size = 44 }) {
+  // state: 'idle' | 'connecting' | 'listening' | 'speaking' | 'muted'
+  return (
+    <div className={`civit-robot-wrap state-${state}`} style={{ width: size, height: size }}>
+      <svg
+        viewBox="0 0 64 64"
+        width={size}
+        height={size}
+        className="civit-robot-svg"
+        aria-hidden="true"
+      >
+        {/* Subtle Blueprint / Building Permit Skyline Backdrop */}
+        <path
+          d="M10 52V34h7v-8h9v26M38 52V28h8v8h8v16"
+          fill="none"
+          stroke="#cbd5e1"
+          strokeWidth="1.6"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          opacity="0.7"
+        />
+
+        {/* Antenna Beacon above Hard Hat */}
+        <line x1="32" y1="5" x2="32" y2="11" stroke="#b45309" strokeWidth="2.4" strokeLinecap="round" />
+        <circle cx="32" cy="4.5" r="3" className="civit-antenna-dot" />
+
+        {/* Ears / Comms Headset */}
+        <rect x="10" y="29" width="4.5" height="12" rx="2.2" fill="#334155" />
+        <rect x="49.5" y="29" width="4.5" height="12" rx="2.2" fill="#334155" />
+
+        {/* Robot Head */}
+        <rect x="14" y="20" width="36" height="31" rx="10" fill="#141414" />
+
+        {/* Civil Engineer Hard Hat (Dome + Ridge + Brim) */}
+        <path
+          d="M14 23c0-8.5 7.5-13.5 18-13.5S50 14.5 50 23H14z"
+          fill="#f59e0b"
+        />
+        <rect x="29.5" y="9.5" width="5" height="11" rx="2.5" fill="#fbbf24" />
+        <rect x="10.5" y="21.5" width="43" height="4" rx="2" fill="#d97706" />
+
+        {/* Digital Visor */}
+        <rect x="18.5" y="27.5" width="27" height="14" rx="5.5" fill="#0f172a" stroke="#334155" strokeWidth="1.1" />
+
+        {/* Eyes */}
+        <circle cx="25.5" cy="34.5" r="2.7" className="civit-eye" />
+        <circle cx="38.5" cy="34.5" r="2.7" className="civit-eye" />
+
+        {/* Mouth / Voice Equalizer */}
+        {state === 'speaking' ? (
+          <g className="civit-voice-bars">
+            <rect x="24" y="43.5" width="2.8" height="4.5" rx="1.4" className="bar b1" />
+            <rect x="28.6" y="42" width="2.8" height="6" rx="1.4" className="bar b2" />
+            <rect x="33.2" y="42" width="2.8" height="6" rx="1.4" className="bar b3" />
+            <rect x="37.8" y="43.5" width="2.8" height="4.5" rx="1.4" className="bar b4" />
+          </g>
+        ) : (
+          <rect x="26" y="44.5" width="12" height="2.6" rx="1.3" className="civit-mouth-idle" />
+        )}
+      </svg>
+    </div>
+  );
+}
+
 export function AssistantPanel({ context, onExecuteActions, onDataMutated }) {
   const [isOpen, setIsOpen] = useState(false);
+  const [dockExpanded, setDockExpanded] = useState(false);
+  const [dockPinned, setDockPinned] = useState(false);
+  const [dockMinimized, setDockMinimized] = useState(false);
   const [messages, setMessages] = useState([
     {
       id: 'welcome',
       role: 'assistant',
-      text: "Hi Saran! I'm Civit, your friendly dashboard assistant. Ask me anything about your scrutiny metrics, trends, or team performance — or just tell me to filter, switch views, or update a record!",
+      text: 'Welcome to the APDPMS Scrutiny Assistant. Ask me for an executive overview, scrutiny metrics, SLA compliance, or team performance—or instruct me to filter data, navigate pages, and update records.',
     },
   ]);
   const [input, setInput] = useState('');
@@ -140,6 +207,7 @@ export function AssistantPanel({ context, onExecuteActions, onDataMutated }) {
   const [listeningDictation, setListeningDictation] = useState(false);
   const [micMuted, setMicMuted] = useState(false);
   const [liveConnected, setLiveConnected] = useState(false);
+  const [liveConnecting, setLiveConnecting] = useState(false);
   const [liveStatus, setLiveStatus] = useState('');
 
   const conversationIdRef = useRef(undefined);
@@ -157,6 +225,7 @@ export function AssistantPanel({ context, onExecuteActions, onDataMutated }) {
   const micMutedRef = useRef(false);
   const recognitionRef = useRef(null);
   const voicesRef = useRef([]);
+  const dockHoverTimerRef = useRef(null);
   const onExecuteActionsRef = useRef(onExecuteActions);
   const onDataMutatedRef = useRef(onDataMutated);
   onExecuteActionsRef.current = onExecuteActions;
@@ -294,8 +363,12 @@ export function AssistantPanel({ context, onExecuteActions, onDataMutated }) {
       const hasDashboardAction = Array.isArray(data.actions) && data.actions.length > 0;
       if (hasChatArtifact) {
         setIsOpen(true);
+        setDockExpanded(false);
       } else if (hasDashboardAction) {
         setIsOpen(false);
+        setDockPinned(false);
+        setDockExpanded(false);
+        setDockMinimized(true);
       }
 
       setMessages((prev) => [
@@ -410,7 +483,7 @@ export function AssistantPanel({ context, onExecuteActions, onDataMutated }) {
       setListeningDictation(false);
     }
     if (liveConnected) {
-      setLiveStatus(nextMuted ? 'Mic Muted — Click mic to unmute' : 'Live Voice Active — Speak now');
+      setLiveStatus(nextMuted ? 'Muted' : 'Listening...');
     }
   };
 
@@ -426,8 +499,9 @@ export function AssistantPanel({ context, onExecuteActions, onDataMutated }) {
     activeAudioSourcesRef.current = [];
   };
 
-  const stopLiveVoice = () => {
+  const stopLiveVoice = (preserveStatus = false) => {
     liveConnectingRef.current = false;
+    setLiveConnecting(false);
     clearActiveAudioSources();
     processorRef.current?.disconnect();
     processorRef.current = null;
@@ -442,7 +516,11 @@ export function AssistantPanel({ context, onExecuteActions, onDataMutated }) {
     micMutedRef.current = false;
     setMicMuted(false);
     setLiveConnected(false);
-    setLiveStatus('');
+    setDockMinimized(false);
+    if (!preserveStatus) {
+      setLiveStatus('');
+      setDockExpanded(false);
+    }
   };
 
   const toggleLiveVoice = async () => {
@@ -451,18 +529,24 @@ export function AssistantPanel({ context, onExecuteActions, onDataMutated }) {
       return;
     }
     liveConnectingRef.current = true;
+    setLiveConnecting(true);
     window.speechSynthesis?.cancel();
-    setIsOpen(true);
     try {
-      setLiveStatus('Connecting Gemini Live...');
+      setLiveStatus('Connecting...');
       const ws = new WebSocket(
         getWsUrl(`/api/voice/live?language=${encodeURIComponent(language)}`)
       );
       wsRef.current = ws;
 
       const audioCtx = new AudioContext({ sampleRate: 16000 });
+      if (audioCtx.state === 'suspended') {
+        await audioCtx.resume();
+      }
       audioCtxRef.current = audioCtx;
       const playCtx = new AudioContext({ sampleRate: 24000, latencyHint: 'interactive' });
+      if (playCtx.state === 'suspended') {
+        await playCtx.resume();
+      }
       playCtxRef.current = playCtx;
       nextPlayTimeRef.current = playCtx.currentTime;
 
@@ -476,8 +560,9 @@ export function AssistantPanel({ context, onExecuteActions, onDataMutated }) {
         const msg = JSON.parse(event.data);
         if (msg.type === 'ready') {
           liveConnectingRef.current = false;
+          setLiveConnecting(false);
           setLiveConnected(true);
-          setLiveStatus('Live Voice Active — Speak now');
+          setLiveStatus('Listening...');
           const stream = await navigator.mediaDevices.getUserMedia({
             audio: {
               echoCancellation: true,
@@ -490,9 +575,14 @@ export function AssistantPanel({ context, onExecuteActions, onDataMutated }) {
             track.enabled = !micMutedRef.current;
           });
           micStreamRef.current = stream;
+          if (audioCtx.state === 'suspended') {
+            await audioCtx.resume();
+          }
           const source = audioCtx.createMediaStreamSource(stream);
           const processor = audioCtx.createScriptProcessor(4096, 1, 1);
           processorRef.current = processor;
+          let wasSpeaking = false;
+          let silenceFrames = 0;
           processor.onaudioprocess = (e) => {
             if (!micMutedRef.current && ws.readyState === WebSocket.OPEN) {
               const float32 = e.inputBuffer.getChannelData(0);
@@ -501,13 +591,28 @@ export function AssistantPanel({ context, onExecuteActions, onDataMutated }) {
                 sumSq += float32[i] * float32[i];
               }
               const rms = Math.sqrt(sumSq / float32.length);
-              if (rms < 0.008) return;
-              ws.send(JSON.stringify({ type: 'audio', data: float32ToPcm16Base64(float32) }));
+              const isModelPlaying = activeAudioSourcesRef.current.length > 0;
+              const threshold = isModelPlaying ? 0.06 : 0.008;
+              if (rms >= threshold) {
+                wasSpeaking = true;
+                silenceFrames = 0;
+                ws.send(JSON.stringify({ type: 'audio', data: float32ToPcm16Base64(float32) }));
+              } else if (wasSpeaking) {
+                silenceFrames += 1;
+                if (silenceFrames <= 3) {
+                  ws.send(JSON.stringify({ type: 'audio', data: float32ToPcm16Base64(float32) }));
+                } else {
+                  wasSpeaking = false;
+                  silenceFrames = 0;
+                  ws.send(JSON.stringify({ type: 'audio_end' }));
+                }
+              }
             }
           };
           source.connect(processor);
           processor.connect(audioCtx.destination);
         } else if (msg.type === 'audio' && msg.data && playCtxRef.current) {
+          setLiveStatus('Speaking...');
           window.speechSynthesis?.cancel();
           const ctx = playCtxRef.current;
           if (ctx.state === 'suspended') {
@@ -533,15 +638,42 @@ export function AssistantPanel({ context, onExecuteActions, onDataMutated }) {
           clearActiveAudioSources();
           nextPlayTimeRef.current = playCtxRef.current.currentTime;
           finalizeStreamingMessages();
+          setLiveStatus(micMutedRef.current ? 'Muted' : 'Listening...');
         } else if (msg.type === 'input_transcript' && msg.text) {
           appendLiveTranscript('user', msg.text);
         } else if (msg.type === 'output_transcript' && msg.text) {
+          setLiveStatus('Speaking...');
           appendLiveTranscript('assistant', msg.text);
         } else if (msg.type === 'turn_complete') {
           finalizeStreamingMessages();
-        } else if (msg.type === 'ui_action' && msg.action && onExecuteActionsRef.current) {
-          onExecuteActionsRef.current([msg.action]);
+          setLiveStatus(micMutedRef.current ? 'Muted' : 'Listening...');
+        } else if (msg.type === 'ui_action' && msg.action) {
+          if (onExecuteActionsRef.current) {
+            onExecuteActionsRef.current([msg.action]);
+          }
           setIsOpen(false);
+          setDockPinned(false);
+          setDockExpanded(false);
+          setDockMinimized(true);
+          setMessages((prev) => {
+            const last = prev[prev.length - 1];
+            if (last && last.role === 'assistant') {
+              const existingActions = last.actions || [];
+              return [
+                ...prev.slice(0, -1),
+                { ...last, actions: [...existingActions, msg.action] },
+              ];
+            }
+            return [
+              ...prev,
+              {
+                id: `lv_act_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                role: 'assistant',
+                text: msg.action.label || `Executed ${msg.action.type}`,
+                actions: [msg.action],
+              },
+            ];
+          });
         } else if (msg.type === 'chart' && msg.chart) {
           setIsOpen(true);
           setMessages((prev) => [
@@ -566,46 +698,161 @@ export function AssistantPanel({ context, onExecuteActions, onDataMutated }) {
           ]);
         } else if (msg.type === 'error') {
           setLiveStatus(`Live error: ${msg.message}`);
-          stopLiveVoice();
+          stopLiveVoice(true);
         }
       };
 
-      ws.onclose = () => stopLiveVoice();
+      ws.onerror = () => {
+        setLiveStatus('Live voice connection failed. Check that FastAPI is running on port 8000.');
+        stopLiveVoice(true);
+      };
+
+      ws.onclose = (ev) => {
+        if (ev && !ev.wasClean && liveConnectingRef.current) {
+          setLiveStatus('Live voice disconnected before ready.');
+          stopLiveVoice(true);
+        } else {
+          stopLiveVoice(true);
+        }
+      };
     } catch (err) {
       setLiveStatus(`Voice failed: ${err instanceof Error ? err.message : 'Error'}`);
-      stopLiveVoice();
+      stopLiveVoice(true);
     }
   };
 
   const scopePermit = context?.active_filters?.permit_type || 'All';
   const scopeTeam = context?.active_filters?.supported_by || 'All';
 
+  const robotState = liveConnecting
+    ? 'connecting'
+    : liveConnected
+      ? micMuted
+        ? 'muted'
+        : liveStatus === 'Speaking...'
+          ? 'speaking'
+          : 'listening'
+      : loading
+        ? 'connecting'
+        : 'idle';
+
+  const showDockControls =
+    !dockMinimized && (dockExpanded || liveConnected || liveConnecting || Boolean(liveStatus));
+
+  const handleDockMouseEnter = () => {
+    if (dockHoverTimerRef.current) {
+      clearTimeout(dockHoverTimerRef.current);
+      dockHoverTimerRef.current = null;
+    }
+    setDockMinimized(false);
+    setDockExpanded(true);
+  };
+
+  const handleDockMouseLeave = () => {
+    if (dockPinned) return;
+    if (dockHoverTimerRef.current) {
+      clearTimeout(dockHoverTimerRef.current);
+    }
+    dockHoverTimerRef.current = setTimeout(() => {
+      setDockExpanded(false);
+      if (liveConnected || liveConnecting) {
+        setDockMinimized(true);
+      }
+      dockHoverTimerRef.current = null;
+    }, 180);
+  };
+
   return (
     <>
-      <div className="floating-dock">
+      <div
+        className={`floating-dock ${showDockControls ? 'expanded' : 'collapsed'} dock-state-${robotState}`}
+        onMouseEnter={handleDockMouseEnter}
+        onMouseLeave={handleDockMouseLeave}
+      >
+        {(robotState === 'listening' || robotState === 'speaking' || robotState === 'connecting') && (
+          <>
+            <span className="dock-wave-ring w1" aria-hidden="true" />
+            <span className="dock-wave-ring w2" aria-hidden="true" />
+          </>
+        )}
+
+        {showDockControls && (
+          <>
+            {!(liveConnected || liveConnecting) ? (
+              <button
+                type="button"
+                className="dock-live-btn"
+                onClick={toggleLiveVoice}
+                title="Start Live Voice Call"
+              >
+                <Radio size={17} />
+                <span>Civit Connect</span>
+              </button>
+            ) : (
+              <div className={`dock-live-pill ${liveConnected ? 'connected' : 'connecting'}`}>
+                <Radio size={16} className="pulse-icon" />
+                <span className="dock-live-status-text">
+                  {liveStatus || 'Listening...'}
+                </span>
+                {liveConnected && (
+                  <button
+                    type="button"
+                    className={`dock-mic-btn ${!micMuted ? 'listening' : 'muted'}`}
+                    onClick={toggleMicMute}
+                    title={micMuted ? 'Unmute microphone' : 'Mute microphone'}
+                  >
+                    {micMuted ? <MicOff size={15} /> : <Mic size={15} />}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="dock-end-call-btn"
+                  onClick={() => stopLiveVoice()}
+                  title="End Live Call"
+                >
+                  <span>End</span>
+                </button>
+              </div>
+            )}
+            {!liveConnected && !liveConnecting && liveStatus && (
+              <span className="dock-live-error" title={liveStatus}>
+                {liveStatus}
+              </span>
+            )}
+            <button
+              type="button"
+              className="dock-chat-btn"
+              onClick={() => {
+                setIsOpen((v) => !v);
+                setDockExpanded(false);
+              }}
+              title={isOpen ? 'Close AI Assistant' : 'Open AI Assistant'}
+            >
+              <Bot size={18} />
+              <span>Ask Civit</span>
+            </button>
+          </>
+        )}
+
         <button
           type="button"
-          className={`dock-mic-btn ${listeningDictation || (liveConnected && !micMuted) ? 'listening' : ''}`}
-          onClick={toggleDictation}
-          title={
-            liveConnected
-              ? micMuted
-                ? 'Unmute microphone'
-                : 'Mute microphone'
-              : listeningDictation
-                ? 'Stop listening'
-                : 'Speak a query to Civit'
-          }
+          className="dock-robot-btn"
+          onClick={() => {
+            if (showDockControls && dockPinned) {
+              setDockPinned(false);
+              setDockExpanded(false);
+              if (liveConnected || liveConnecting) {
+                setDockMinimized(true);
+              }
+            } else {
+              setDockPinned(true);
+              setDockMinimized(false);
+              setDockExpanded(true);
+            }
+          }}
+          title={dockExpanded ? 'Collapse Civit dock' : 'Open Civit options'}
         >
-          {micMuted || listeningDictation ? <MicOff size={20} /> : <Mic size={20} />}
-        </button>
-        <button
-          type="button"
-          className="dock-chat-btn"
-          onClick={() => setIsOpen((v) => !v)}
-        >
-          <Bot size={18} />
-          <span>{isOpen ? 'Hide Civit' : 'Ask Civit'}</span>
+          <CivitRobot state={robotState} size={44} />
         </button>
       </div>
 
@@ -617,7 +864,7 @@ export function AssistantPanel({ context, onExecuteActions, onDataMutated }) {
                 <Bot size={18} />
               </div>
               <div style={{ minWidth: 0 }}>
-                <div className="assistant-title">Civit Assistant</div>
+                <div className="assistant-title">Civit Permit</div>
                 <div className="assistant-subtitle">
                   {liveStatus || `Scope: ${scopePermit} · ${scopeTeam}`}
                 </div>
@@ -676,14 +923,6 @@ export function AssistantPanel({ context, onExecuteActions, onDataMutated }) {
                 <X size={16} />
               </button>
             </div>
-          </div>
-
-          <div className="suggestions-bar">
-            {SUGGESTIONS.map((s) => (
-              <button key={s} type="button" className="chip" onClick={() => void sendMessage(s)}>
-                {s}
-              </button>
-            ))}
           </div>
 
           <div className="chat-messages">

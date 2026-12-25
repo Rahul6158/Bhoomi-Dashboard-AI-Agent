@@ -4,27 +4,18 @@ import {
   LayoutDashboard,
   ClipboardEdit,
   FileSpreadsheet,
-  LogOut,
   Settings,
-  Users,
   FileText,
-  ChevronDown,
-  UserCircle2,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
-import { getDashboardRouteForRole, hasPermission, ROLE_LABELS } from '../../auth/roles';
 import { BrandLogo } from './BrandLogo';
 import { AssistantPanel } from '../assistant/AssistantPanel';
 import { invalidateReadCache } from '../../services/api';
 
 const ROUTE_META = {
+  '/dashboard': { id: 'overview', name: 'APDPMS Scrutiny Dashboard' },
   '/overview': { id: 'overview', name: 'APDPMS Scrutiny Dashboard' },
-  '/admin/dashboard': { id: 'overview', name: 'Super Admin Dashboard' },
-  '/administrator/dashboard': { id: 'overview', name: 'Administrator Dashboard' },
-  '/officer/dashboard': { id: 'overview', name: 'Officer Dashboard' },
-  '/reviewer/dashboard': { id: 'overview', name: 'Reviewer Dashboard' },
-  '/viewer/dashboard': { id: 'overview', name: 'Viewer Dashboard' },
-  '/entry': { id: 'entry', name: 'Data Management' },
+  '/entry': { id: 'entry', name: 'Data Entry' },
   '/data': { id: 'data', name: 'Source Data' },
   '/new': { id: 'new', name: 'New Support Entry' },
   '/update': { id: 'update', name: 'Update Ticket' },
@@ -41,82 +32,15 @@ const ROUTE_META = {
 };
 
 export function AppLayout() {
-  const { user, dropdowns, signOut } = useAuth();
+  const { dropdowns } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
-  const homeRoute = getDashboardRouteForRole(user?.role);
+  const homeRoute = '/dashboard';
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [profileOpen, setProfileOpen] = useState(false);
   const [liveState, setLiveState] = useState(null);
   const [actionSpotlight, setActionSpotlight] = useState(null);
   const lastNavTimeRef = useRef(0);
   const spotlightTimerRef = useRef(null);
-
-  useEffect(() => {
-    const elements = Array.from(document.querySelectorAll('.apple-reveal'));
-    if (elements.length === 0) return undefined;
-
-    if (typeof IntersectionObserver === 'undefined') {
-      elements.forEach((el) => el.classList.add('is-visible'));
-      return undefined;
-    }
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        entries.forEach((entry) => {
-          if (entry.isIntersecting) {
-            entry.target.classList.add('is-visible');
-            observer.unobserve(entry.target);
-          }
-        });
-      },
-      { threshold: 0.05, rootMargin: '0px 0px -24px 0px' }
-    );
-
-    elements.forEach((el) => observer.observe(el));
-    return () => observer.disconnect();
-  }, [location.pathname]);
-
-  const displayName = user?.displayName || user?.email || 'User';
-  const avatarInitial = displayName.trim().charAt(0).toUpperCase() || 'U';
-  const subtitleLabel =
-    user?.assignedUnit && user.assignedUnit !== '*'
-      ? user.assignedUnit
-      : ROLE_LABELS[user?.role] || user?.role;
-
-  const centerTabs = [
-    { to: homeRoute, label: 'Dashboard', icon: LayoutDashboard, show: true },
-    {
-      to: '/entry',
-      label: 'Data Management',
-      icon: ClipboardEdit,
-      show: hasPermission(user, 'create_records') || hasPermission(user, 'edit_records'),
-    },
-  ].filter((t) => t.show);
-
-  const settingsItems = [
-    {
-      to: '/data',
-      label: 'Source Data',
-      icon: FileSpreadsheet,
-      show:
-        user?.role !== 'reviewer' &&
-        user?.role !== 'read_only' &&
-        hasPermission(user, 'view_assigned_records'),
-    },
-    {
-      to: '/admin/users',
-      label: 'User & Role Management',
-      icon: Users,
-      show: hasPermission(user, 'manage_users'),
-    },
-    {
-      to: '/admin/audit-logs',
-      label: 'Audit Logs',
-      icon: FileText,
-      show: hasPermission(user, 'view_audit_logs'),
-    },
-  ].filter((item) => item.show);
 
   useEffect(() => {
     const onContextSync = (e) => {
@@ -128,15 +52,26 @@ export function AppLayout() {
     return () => window.removeEventListener('bhoomi:context-sync', onContextSync);
   }, []);
 
-  const availablePages = useMemo(() => {
-    const pages = ['overview', 'my_tickets', 'explorer', 'analytics', 'employees', 'sla', 'pending'];
-    if (hasPermission(user, 'edit_records')) pages.push('entry', 'update');
-    if (hasPermission(user, 'create_records')) pages.push('data', 'new');
-    if (hasPermission(user, 'export_records')) pages.push('reports');
-    if (hasPermission(user, 'manage_users')) pages.push('management', 'users');
-    if (hasPermission(user, 'view_audit_logs')) pages.push('audit_logs');
-    return pages;
-  }, [user]);
+  const availablePages = useMemo(
+    () => [
+      'overview',
+      'my_tickets',
+      'explorer',
+      'analytics',
+      'employees',
+      'sla',
+      'pending',
+      'entry',
+      'update',
+      'data',
+      'new',
+      'reports',
+      'management',
+      'users',
+      'audit_logs',
+    ],
+    []
+  );
 
   const availableFilters = useMemo(() => {
     const opts = dropdowns?.options || {};
@@ -208,15 +143,22 @@ export function AppLayout() {
       admin_dashboard: homeRoute,
       super_admin_dashboard: homeRoute,
       entry: '/entry',
+      data_entry: '/entry',
       data_management: '/entry',
+      entry_board: '/entry',
       data: '/data',
       source_data: '/data',
+      records: '/data',
       new: '/new',
+      new_entry: '/new',
+      new_support_entry: '/new',
       update: '/update',
+      update_ticket: '/update',
       my_tickets: '/my-tickets',
       explorer: '/explorer',
       ticket_explorer: '/explorer',
       analytics: '/analytics',
+      ticket_analytics: '/analytics',
       employees: '/employees',
       employee_performance: '/employees',
       sla: '/sla',
@@ -224,19 +166,26 @@ export function AppLayout() {
       pending: '/pending',
       pending_tickets: '/pending',
       reports: '/reports',
+      reports_export: '/reports',
       management: '/management',
+      employee_management: '/management',
       users: '/admin/users',
+      user_management: '/admin/users',
+      admin_users: '/admin/users',
       audit_logs: '/admin/audit-logs',
+      audit_log: '/admin/audit-logs',
+      admin_audit_logs: '/admin/audit-logs',
     };
 
     let navigated = false;
     const deferred = [];
-    const currentRoute = window.location.hash ? window.location.hash.replace(/^#/, '') : location.pathname;
+    const currentRoute = location.pathname;
 
     for (const act of actions) {
       if ((act.type === 'navigate_to_page' || act.type === 'navigate_page') && act.payload?.page) {
-        const key = String(act.payload.page).toLowerCase().replace(/[\s-]+/g, '_');
-        const target = pageRoutes[key] || (act.payload.page.startsWith('/') ? act.payload.page : homeRoute);
+        const rawPage = String(act.payload.page).trim();
+        const key = rawPage.replace(/^\/+/, '').toLowerCase().replace(/[\s-]+/g, '_');
+        const target = pageRoutes[key] || (rawPage.startsWith('/') ? rawPage : homeRoute);
         if (target && target !== currentRoute) {
           navigate(target);
           navigated = true;
@@ -263,6 +212,13 @@ export function AppLayout() {
       const recentlyNavigated = navigated || Date.now() - lastNavTimeRef.current < 250;
       if (recentlyNavigated) {
         window.__bhoomiPendingActions = [...(window.__bhoomiPendingActions || []), ...deferred];
+        setTimeout(() => {
+          if (Array.isArray(window.__bhoomiPendingActions) && window.__bhoomiPendingActions.length > 0) {
+            const pending = window.__bhoomiPendingActions;
+            window.__bhoomiPendingActions = [];
+            window.dispatchEvent(new CustomEvent('bhoomi:ui-actions', { detail: pending }));
+          }
+        }, 80);
       } else {
         window.dispatchEvent(new CustomEvent('bhoomi:ui-actions', { detail: deferred }));
       }
@@ -273,6 +229,41 @@ export function AppLayout() {
     invalidateReadCache();
     window.dispatchEvent(new CustomEvent('bhoomi:data-mutated'));
   };
+
+  useEffect(() => {
+    const elements = Array.from(document.querySelectorAll('.apple-reveal'));
+    if (elements.length === 0) return undefined;
+
+    if (typeof IntersectionObserver === 'undefined') {
+      elements.forEach((el) => el.classList.add('is-visible'));
+      return undefined;
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        entries.forEach((entry) => {
+          if (entry.isIntersecting) {
+            entry.target.classList.add('is-visible');
+            observer.unobserve(entry.target);
+          }
+        });
+      },
+      { threshold: 0.05, rootMargin: '0px 0px -24px 0px' }
+    );
+
+    elements.forEach((el) => observer.observe(el));
+    return () => observer.disconnect();
+  }, [location.pathname]);
+
+  const centerTabs = [
+    { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
+    { to: '/entry', label: 'Data Entry', icon: ClipboardEdit },
+  ];
+
+  const settingsItems = [
+    { to: '/data', label: 'Source Data', icon: FileSpreadsheet },
+    { to: '/admin/audit-logs', label: 'Audit Logs', icon: FileText },
+  ];
 
   return (
     <div className="min-h-screen flex flex-col bg-[#FAF7F2] text-[#141414]">
@@ -316,71 +307,8 @@ export function AppLayout() {
             })}
           </nav>
 
-          {/* Right: Admin Profile hover menu + Settings hover menu */}
+          {/* Right: Settings hover menu */}
           <div className="flex items-center gap-2.5 justify-self-end">
-            {/* Admin / User Profile with Hover Sign Out */}
-            <div
-              className="relative"
-              onMouseEnter={() => setProfileOpen(true)}
-              onMouseLeave={() => setProfileOpen(false)}
-            >
-              <button
-                type="button"
-                onClick={() => setProfileOpen((prev) => !prev)}
-                className="inline-flex items-center gap-2.5 pl-1.5 pr-3 py-1 rounded-full border border-[#141414]/12 bg-white hover:bg-slate-50 transition text-left"
-              >
-                <span className="h-7 w-7 rounded-full bg-slate-900 text-white text-xs font-bold flex items-center justify-center shrink-0">
-                  {avatarInitial}
-                </span>
-                <div className="hidden md:block leading-tight">
-                  <div className="text-xs font-semibold text-slate-900 max-w-[140px] truncate">
-                    {displayName}
-                  </div>
-                  <div className="text-[10px] font-medium text-slate-500">
-                    {subtitleLabel}
-                  </div>
-                </div>
-                <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
-              </button>
-
-              {profileOpen && (
-                <div className="absolute right-0 top-full pt-1.5 w-64 z-50">
-                  <div className="bg-white rounded-xl border border-[#E7E0D3] shadow-[0_12px_32px_rgba(15,23,42,0.12)] overflow-hidden">
-                    <div className="px-4 py-3 border-b border-slate-100">
-                      <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-1">
-                        Account
-                      </div>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-bold text-[#141414] truncate">
-                          {displayName}
-                        </span>
-                        <span className="px-2 py-0.5 rounded-md bg-[#141414] text-[#FAF7F2] text-[10px] font-semibold shrink-0">
-                          {subtitleLabel}
-                        </span>
-                      </div>
-                      <div className="text-[11px] text-slate-500 truncate mt-0.5">
-                        {user?.email}
-                      </div>
-                    </div>
-
-                    <div className="p-2.5 bg-[#FAF7F2]/60 border-t border-[#E7E0D3]/70">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setProfileOpen(false);
-                          signOut();
-                        }}
-                        className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-lg border border-[#DFD6C5] bg-white text-xs font-semibold text-[#141414] hover:bg-[#141414] hover:text-[#FAF7F2] hover:border-[#141414] transition-colors cursor-pointer"
-                      >
-                        <LogOut className="h-3.5 w-3.5 shrink-0" />
-                        <span>Sign Out</span>
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
-
             {settingsItems.length > 0 && (
               <div
                 className="relative"
@@ -443,14 +371,9 @@ export function AppLayout() {
           {[
             ...centerTabs.map((t) => ({
               ...t,
-              shortLabel: t.label === 'Data Management' ? 'Data Mgmt' : t.label,
+              shortLabel: t.label,
             })),
-            ...(user?.role !== 'reviewer' && user?.role !== 'read_only' && hasPermission(user, 'view_assigned_records')
-              ? [{ to: '/data', label: 'Source Data', shortLabel: 'Records', icon: FileSpreadsheet }]
-              : []),
-            ...(hasPermission(user, 'manage_users')
-              ? [{ to: '/admin/users', label: 'Users', shortLabel: 'Users', icon: Users }]
-              : []),
+            { to: '/data', label: 'Source Data', shortLabel: 'Records', icon: FileSpreadsheet },
           ].map((item) => {
             const Icon = item.icon;
             return (

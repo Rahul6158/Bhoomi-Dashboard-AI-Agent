@@ -7,7 +7,9 @@ dist-ssr/
 client_secret_*.json
 *.log
 *.local
-.DS_Store
+*.DS_Store
+__pycache__/
+*.py[cod]
 backend/secrets/
 backend/.venv/
 backend/app/data/backups/

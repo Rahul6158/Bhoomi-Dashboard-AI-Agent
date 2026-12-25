@@ -4,7 +4,11 @@ import asyncio
 import base64
 import contextlib
 import json
+import logging
 import os
+import secrets
+import threading
+import time
 from typing import Any
 
 from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
@@ -12,10 +16,42 @@ from google import genai
 from google.genai import types
 
 from app.agent.orchestrator import SYSTEM_INSTRUCTION
+from app.config import settings
 from app.models.response import DashboardContext, PendingConfirmation, UIAction
 from app.tools.tool_registry import TOOL_DECLARATIONS, execute_tool
 
+logger = logging.getLogger("dashtalk.voice")
 router = APIRouter(prefix="/api/voice", tags=["voice"])
+
+_WS_TICKET_TTL_SEC = 60.0
+_WS_TICKETS: dict[str, float] = {}
+_WS_TICKETS_LOCK = threading.Lock()
+
+
+def issue_ws_ticket() -> str:
+    now = time.monotonic()
+    token = secrets.token_urlsafe(24)
+    with _WS_TICKETS_LOCK:
+        expired = [k for k, exp in _WS_TICKETS.items() if exp < now]
+        for k in expired:
+            _WS_TICKETS.pop(k, None)
+        _WS_TICKETS[token] = now + _WS_TICKET_TTL_SEC
+    return token
+
+
+def consume_ws_ticket(token: str) -> bool:
+    if not token:
+        return False
+    now = time.monotonic()
+    with _WS_TICKETS_LOCK:
+        exp = _WS_TICKETS.pop(token, None)
+    return exp is not None and exp >= now
+
+
+@router.post("/ticket")
+def create_voice_ticket():
+    """Issue a short-lived single-use ticket for authenticating WebSocket voice connections."""
+    return {"ticket": issue_ws_ticket(), "expires_in_sec": int(_WS_TICKET_TTL_SEC)}
 
 
 def _live_tool_declarations() -> list[dict[str, Any]]:
@@ -34,19 +70,45 @@ def _live_tool_declarations() -> list[dict[str, Any]]:
 
 
 @router.websocket("/live")
-async def voice_live_ws(websocket: WebSocket, language: str = Query("en-US")):
-    """Bridge browser WebSocket audio/text to Gemini Live API (gemini-4-live)."""
+async def voice_live_ws(
+    websocket: WebSocket,
+    language: str = Query("en-US"),
+    ticket: str = Query(""),
+):
+    """Bridge browser WebSocket audio/text to Gemini Live API."""
+    expected_token = settings.api_auth_token.strip()
+    if expected_token:
+        auth_header = websocket.headers.get("authorization", "")
+        api_key_header = websocket.headers.get("x-api-key", "")
+        bearer = auth_header.removeprefix("Bearer ").strip() if auth_header.startswith("Bearer ") else ""
+        authorized = (
+            bearer == expected_token
+            or api_key_header == expected_token
+            or consume_ws_ticket(ticket)
+        )
+        if not authorized:
+            await websocket.close(code=4401, reason="Unauthorized")
+            return
+
     await websocket.accept()
-    api_key = os.getenv("GEMINI_API_KEY")
+    api_key = settings.gemini_api_key or os.getenv("GEMINI_API_KEY")
     if not api_key:
         await websocket.send_json({"type": "error", "message": "GEMINI_API_KEY missing."})
         await websocket.close()
         return
 
+    allowed_languages = {"en-US", "te-IN"}
+    if language not in allowed_languages:
+        language = "en-US"
+
     client = genai.Client(api_key=api_key, http_options={"api_version": "v1beta"})
     lang_instruction = (
         f"{SYSTEM_INSTRUCTION}\n\n"
-        f"IMPORTANT VOICE LANGUAGE: Always speak and respond in language code '{language}' by default."
+        f"IMPORTANT VOICE LANGUAGE LOCK: ONLY English ('en-US') and Telugu ('te-IN') are supported. "
+        f"The user's currently selected language is '{language}'. "
+        f"Always interpret user speech strictly as English or Telugu (preferring '{language}'), and always speak and respond in '{language}'. "
+        f"NEVER transcribe, guess, or respond in German, Spanish, French, Italian, Japanese, Hindi, or any other language. "
+        f"If audio is faint background noise or unclear, ignore it completely rather than guessing words in another language."
     )
     config = types.LiveConnectConfig(
         response_modalities=[types.Modality.AUDIO],
@@ -62,8 +124,9 @@ async def voice_live_ws(websocket: WebSocket, language: str = Query("en-US")):
     is_model_speaking = False
     pending_ctx_text: str | None = None
 
+    live_model = settings.gemini_live_model or "gemini-4-live"
     try:
-        async with client.aio.live.connect(model="gemini-4-live", config=config) as session:
+        async with client.aio.live.connect(model=live_model, config=config) as session:
             await websocket.send_json({"type": "ready"})
 
             async def receive_from_gemini():
@@ -111,14 +174,19 @@ async def voice_live_ws(websocket: WebSocket, language: str = Query("en-US")):
                                 actions: list[UIAction] = []
                                 charts: list[dict[str, Any]] = []
                                 confirmations: list[PendingConfirmation] = []
-                                res = execute_tool(
-                                    name=fc.name,
-                                    args=dict(fc.args or {}),
-                                    context=current_context,
-                                    collected_actions=actions,
-                                    collected_charts=charts,
-                                    collected_confirmations=confirmations,
-                                )
+                                try:
+                                    res = await asyncio.to_thread(
+                                        execute_tool,
+                                        fc.name,
+                                        dict(fc.args or {}),
+                                        current_context,
+                                        actions,
+                                        charts,
+                                        confirmations,
+                                    )
+                                except Exception as exc:
+                                    logger.exception("Voice tool '%s' execution failed", fc.name)
+                                    res = {"error": f"Tool '{fc.name}' failed: {exc}"}
                                 for act in actions:
                                     await websocket.send_json(
                                         {"type": "ui_action", "action": act.model_dump()}
@@ -145,7 +213,11 @@ async def voice_live_ws(websocket: WebSocket, language: str = Query("en-US")):
             try:
                 while True:
                     raw = await websocket.receive_text()
-                    data = json.loads(raw)
+                    try:
+                        data = json.loads(raw)
+                    except json.JSONDecodeError:
+                        await websocket.send_json({"type": "error", "message": "Invalid JSON payload."})
+                        continue
                     msg_type = data.get("type")
                     if msg_type == "context":
                         current_context = DashboardContext(**data.get("context", {}))

@@ -12,10 +12,6 @@ export function LoginForm() {
     loading,
   } = useAuth();
 
-  const demoUser = (import.meta.env.VITE_DEMO_USER || '').trim();
-  const demoPassword = import.meta.env.VITE_DEMO_PASSWORD || '';
-  const hasDemoLogin = Boolean(demoUser && demoPassword);
-
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [totpCode, setTotpCode] = useState('');
@@ -166,25 +162,6 @@ export function LoginForm() {
               ? 'Verify MFA Code'
               : 'Sign In'}
       </button>
-
-      {hasDemoLogin && !resetMode && !mfaRequired && (
-        <button
-          type="button"
-          disabled={submitting || loading}
-          onClick={() => {
-            setEmail(demoUser);
-            setPassword(demoPassword);
-            setLocalError('');
-            setSubmitting(true);
-            void signInWithEmail(demoUser, demoPassword)
-              .catch((err) => setLocalError(err.message || 'Demo login failed.'))
-              .finally(() => setSubmitting(false));
-          }}
-          className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg border border-slate-300 bg-slate-50 text-slate-800 text-xs font-semibold hover:bg-slate-100 disabled:opacity-60 transition-colors cursor-pointer"
-        >
-          Use Demo Login ({demoUser})
-        </button>
-      )}
 
       <div className="flex items-center justify-between text-xs pt-1">
         <button

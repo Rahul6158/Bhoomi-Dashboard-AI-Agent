@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -14,11 +13,12 @@ IST = timezone(timedelta(hours=5, minutes=30))
 
 
 class SheetStore:
-    """Thread-safe, TTL-cached in-memory store backed 100% by Google Sheets (.gs)."""
+    """Thread-safe, TTL-cached store connected directly to Google Sheets via Apps Script."""
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
-        self.spreadsheet_name: str = "Scny-rpt"
+        self.spreadsheet_id: str = ""
+        self.spreadsheet_name: str = ""
         self.sheets: dict[str, dict[str, Any]] = {}
         self.last_synced_at: datetime | None = None
         self._last_sync_mono: float = 0.0
@@ -26,61 +26,76 @@ class SheetStore:
         self.audit_logs: list[dict[str, Any]] = []
 
     def _script_url(self) -> str:
-        url = os.getenv("GOOGLE_SHEET_SCRIPT_URL", "").strip()
+        url = settings.google_sheet_script_url.strip()
         if not url:
-            raise RuntimeError("GOOGLE_SHEET_SCRIPT_URL is not set in .env.")
+            raise RuntimeError("GOOGLE_SHEET_SCRIPT_URL is not configured.")
         return url
 
-    def _auth_params(self) -> dict[str, str]:
-        token = os.getenv("GOOGLE_SHEET_SCRIPT_TOKEN", "").strip()
-        return {"token": token} if token else {}
-
     def sync(self) -> dict[str, Any]:
-        """Fetch all tabs and rows directly from the Google Apps Script Web App."""
+        """Fetch all sheets/rows from GOOGLE_SHEET_SCRIPT_URL."""
         url = self._script_url()
-        resp = httpx.get(url, params=self._auth_params(), follow_redirects=True, timeout=30.0)
-        resp.raise_for_status()
-        payload = resp.json()
-        if not payload.get("ok"):
-            raise RuntimeError(payload.get("error", "Apps Script returned an error."))
+        try:
+            resp = httpx.get(
+                url,
+                params={"action": "health"},
+                follow_redirects=True,
+                timeout=30.0,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+        except Exception as exc:
+            with self._lock:
+                self.status = "error"
+            raise RuntimeError(f"Failed to sync Google Sheet: {exc}") from exc
+
+        if not isinstance(data, dict) or not data.get("ok"):
+            with self._lock:
+                self.status = "error"
+            err = data.get("error", "Unknown Apps Script error") if isinstance(data, dict) else "Invalid response"
+            raise RuntimeError(f"Google Sheet sync failed: {err}")
+
+        raw_sheets = data.get("sheets") or {}
+        normalized_sheets: dict[str, dict[str, Any]] = {}
+        total_rows = 0
+
+        for tab_name, tab_data in raw_sheets.items():
+            headers = list((tab_data or {}).get("headers") or [])
+            rows = list((tab_data or {}).get("rows") or [])
+            for idx, row in enumerate(rows):
+                if isinstance(row, dict):
+                    row.setdefault("_row", idx + 2)
+                    row.setdefault("_sheet", tab_name)
+            normalized_sheets[tab_name] = {
+                "headers": headers,
+                "rows": rows,
+            }
+            total_rows += len(rows)
 
         with self._lock:
-            self.spreadsheet_name = payload.get("spreadsheet_name", "Google Sheet")
-            self.sheets = payload.get("sheets", {})
+            self.spreadsheet_id = str(data.get("spreadsheet_id") or "")
+            self.spreadsheet_name = str(data.get("spreadsheet_name") or "Google Sheet")
+            self.sheets = normalized_sheets
             self.last_synced_at = datetime.now(IST)
             self._last_sync_mono = time.monotonic()
             self.status = "healthy"
 
-            total_rows = 0
-            tab_counts: dict[str, int] = {}
-            for tab_name, tab_data in self.sheets.items():
-                rows = tab_data.get("rows", [])
-                for idx, r in enumerate(rows, start=2):
-                    r["_row"] = idx
-                    r["_sheet"] = tab_name
-                tab_counts[tab_name] = len(rows)
-                total_rows += len(rows)
-
         return {
             "ok": True,
+            "spreadsheet_id": self.spreadsheet_id,
             "spreadsheet_name": self.spreadsheet_name,
             "total_rows": total_rows,
-            "sheets": tab_counts,
+            "sheets": {k: len(v.get("rows", [])) for k, v in normalized_sheets.items()},
             "synced_at": self.last_synced_at.isoformat(),
         }
 
     def ensure_loaded(self) -> None:
         """Thread-safe lazy-load and TTL refresh."""
         with self._lock:
-            expired = (
-                settings.sheet_cache_ttl_sec > 0
-                and (time.monotonic() - self._last_sync_mono) > settings.sheet_cache_ttl_sec
-            )
+            expired = (time.monotonic() - self._last_sync_mono) >= settings.sheet_cache_ttl_sec
             if not self.sheets or expired:
                 self.sync()
 
     def get_rows(self, sheet_name: str | None = None) -> list[dict[str, Any]]:
-        """Return rows from the primary (or named) sheet tab."""
         self.ensure_loaded()
         if sheet_name and sheet_name in self.sheets:
             return self.sheets[sheet_name].get("rows", [])
@@ -98,133 +113,85 @@ class SheetStore:
         first_key = next(iter(self.sheets), None)
         return self.sheets[first_key].get("headers", []) if first_key else []
 
-    def update_cell_in_sheet(
-        self, sheet_name: str, row_index: int, column: str, value: Any
-    ) -> dict[str, Any]:
-        """Write back a cell update directly to Google Sheets via Code.gs doPost."""
+    def _post_action(self, payload: dict[str, Any]) -> dict[str, Any]:
         url = self._script_url()
         resp = httpx.post(
             url,
-            params=self._auth_params(),
-            json={
-                "action": "update_cell",
-                "sheet": sheet_name,
-                "row_index": row_index,
-                "column": column,
-                "value": value,
-            },
+            json=payload,
             follow_redirects=True,
-            timeout=20.0,
+            timeout=30.0,
         )
         resp.raise_for_status()
-        res = resp.json()
-        if res.get("ok"):
-            # Update local cache immediately
-            for r in self.get_rows(sheet_name):
-                if r.get("_row") == row_index:
-                    r[column] = value
-                    break
-        return res
+        data = resp.json()
+        if not isinstance(data, dict):
+            return {"ok": False, "error": "Invalid JSON response from Apps Script"}
+        return data
+
+    def update_cell_in_sheet(
+        self, sheet_name: str, row_index: int, column: str, value: Any
+    ) -> dict[str, Any]:
+        target_sheet = sheet_name or "Sheet1"
+        res = self._post_action(
+            {
+                "action": "update_cell",
+                "sheet": target_sheet,
+                "row": int(row_index),
+                "column": column,
+                "value": value,
+            }
+        )
+        if not res.get("ok"):
+            return {"ok": False, "error": res.get("error", "Failed to update cell.")}
+        self.sync()
+        return {
+            "ok": True,
+            "updated": True,
+            "sheet": target_sheet,
+            "row": int(row_index),
+            "column": column,
+            "value": value,
+        }
 
     def update_row_in_sheet(
         self, sheet_name: str, row_index: int, fields: dict[str, Any]
     ) -> dict[str, Any]:
-        """Write back multiple column updates on a row via Code.gs doPost."""
-        url = self._script_url()
-        resp = httpx.post(
-            url,
-            params=self._auth_params(),
-            json={
-                "action": "update_row",
-                "sheet": sheet_name,
-                "row_index": row_index,
-                "fields": fields,
-            },
-            follow_redirects=True,
-            timeout=20.0,
-        )
-        resp.raise_for_status()
-        res = resp.json()
-        if not res.get("ok") and "Unsupported action" in str(res.get("error", "")):
-            # Fallback to single-cell updates if deployed Code.gs is older
-            for col, val in fields.items():
-                cell_res = self.update_cell_in_sheet(sheet_name, row_index, col, val)
-                if not cell_res.get("ok"):
-                    return cell_res
-            return {"ok": True, "updated": True, "columns": list(fields.keys())}
-        if res.get("ok"):
-            for r in self.get_rows(sheet_name):
-                if r.get("_row") == row_index:
-                    r.update(fields)
-                    break
-        return res
+        target_sheet = sheet_name or "Sheet1"
+        updated_cols: list[str] = []
+        for col, val in fields.items():
+            res = self._post_action(
+                {
+                    "action": "update_cell",
+                    "sheet": target_sheet,
+                    "row": int(row_index),
+                    "column": col,
+                    "value": val,
+                }
+            )
+            if not res.get("ok"):
+                return {
+                    "ok": False,
+                    "error": res.get("error", f"Failed to update column '{col}'."),
+                    "updated_columns": updated_cols,
+                }
+            updated_cols.append(col)
+        self.sync()
+        return {"ok": True, "updated": True, "columns": updated_cols}
 
     def append_row_to_sheet(
         self, fields: dict[str, Any], sheet_name: str | None = None
     ) -> dict[str, Any]:
-        """Append a new record row to Google Sheets via Code.gs doPost and update local cache."""
-        self.ensure_loaded()
-        target_sheet = sheet_name or ("Sheet1" if "Sheet1" in self.sheets else next(iter(self.sheets), "Sheet1"))
-        headers = self.get_headers(target_sheet)
-        rows = self.get_rows(target_sheet)
-
-        now_ist = datetime.now(IST)
-        # Map incoming fields to exact sheet headers (case-insensitive)
-        lower_to_header = {h.strip().lower(): h for h in headers}
-        mapped: dict[str, Any] = {}
-        for k, v in fields.items():
-            if v is None or v == "":
-                continue
-            exact = lower_to_header.get(str(k).strip().lower(), k)
-            mapped[exact] = v
-
-        # Auto-fill S.No if header exists and not provided
-        for sno_col in ("S.No", "S.No."):
-            if sno_col in headers and sno_col not in mapped:
-                max_sno = 0
-                for r in rows:
-                    try:
-                        max_sno = max(max_sno, int(float(str(r.get(sno_col, 0) or 0))))
-                    except ValueError:
-                        pass
-                mapped[sno_col] = max_sno + 1
-                break
-
-        if "Start Date" in headers and "Start Date" not in mapped:
-            mapped["Start Date"] = now_ist.strftime("%Y-%m-%d")
-        if "Start Time" in headers and "Start Time" not in mapped:
-            mapped["Start Time"] = now_ist.strftime("%I:%M %p").lstrip("0")
-        if "File Status" in headers and "File Status" not in mapped:
-            mapped["File Status"] = "Pending"
-        for resub_col in ("File Rubmission Count", "File Resubmission Count"):
-            if resub_col in headers and resub_col not in mapped:
-                mapped[resub_col] = 0
-                break
-
-        url = self._script_url()
-        resp = httpx.post(
-            url,
-            params=self._auth_params(),
-            json={
+        target_sheet = sheet_name or "Sheet1"
+        res = self._post_action(
+            {
                 "action": "append_row",
                 "sheet": target_sheet,
-                "fields": mapped,
-            },
-            follow_redirects=True,
-            timeout=20.0,
+                "fields": fields,
+            }
         )
-        resp.raise_for_status()
-        res = resp.json()
-        if res.get("ok"):
-            new_row_idx = int(res.get("row_index") or (len(rows) + 2))
-            cached_row = {h: mapped.get(h, "") for h in headers}
-            cached_row["_row"] = new_row_idx
-            cached_row["_sheet"] = target_sheet
-            with self._lock:
-                if target_sheet in self.sheets:
-                    self.sheets[target_sheet].setdefault("rows", []).append(cached_row)
-            res["record"] = mapped
-        return res
+        if not res.get("ok"):
+            return {"ok": False, "error": res.get("error", "Failed to append row.")}
+        self.sync()
+        return {"ok": True, "appended": True, "sheet": target_sheet, "result": res}
 
     def add_audit_log(self, action_name: str, tier: int, args: dict[str, Any], status: str) -> None:
         self.audit_logs.insert(

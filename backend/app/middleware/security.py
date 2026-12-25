@@ -42,6 +42,15 @@ class SlidingWindowRateLimiter:
 rate_limiter = SlidingWindowRateLimiter(settings.rate_limit_rpm)
 
 
+def _extract_client_ip(request: Request) -> str:
+    forwarded = request.headers.get("X-Forwarded-For", "").strip()
+    if forwarded:
+        first_ip = forwarded.split(",")[0].strip()
+        if first_ip:
+            return first_ip
+    return request.client.host if request.client else "unknown"
+
+
 class ProductionMiddleware(BaseHTTPMiddleware):
     """Adds X-Request-ID, structured logging, optional Bearer/API-key auth, and rate limiting."""
 
@@ -49,10 +58,10 @@ class ProductionMiddleware(BaseHTTPMiddleware):
         request_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex[:12]
         start = time.perf_counter()
 
-        # Skip auth & rate limit on health probe
+        # Skip auth & rate limit on health probe; WebSocket /api/voice/live handles ticket/header auth itself
         if request.url.path != "/api/health":
             expected_token = settings.api_auth_token.strip()
-            if expected_token:
+            if expected_token and request.url.path != "/api/voice/live":
                 auth_header = request.headers.get("Authorization", "")
                 api_key_header = request.headers.get("X-API-Key", "")
                 bearer = auth_header.removeprefix("Bearer ").strip() if auth_header.startswith("Bearer ") else ""
@@ -63,7 +72,7 @@ class ProductionMiddleware(BaseHTTPMiddleware):
                         headers={"X-Request-ID": request_id},
                     )
 
-            client_ip = request.client.host if request.client else "unknown"
+            client_ip = _extract_client_ip(request)
             allowed, retry_after = rate_limiter.allow(client_ip)
             if not allowed:
                 return JSONResponse(

@@ -27,6 +27,7 @@ class Settings:
     app_name: str = os.getenv("APP_NAME", "DashTalk AI Agent")
     app_version: str = "1.0.0"
     gemini_api_key: str = os.getenv("GEMINI_API_KEY", "")
+    google_sheet_script_url: str = os.getenv("GOOGLE_SHEET_SCRIPT_URL", "")
     gemini_model: str = os.getenv("GEMINI_MODEL", "gemini-4-hydrogen")
     gemini_fallback_model: str = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-3.5-flash-lite")
     gemini_live_model: str = os.getenv("GEMINI_LIVE_MODEL", "gemini-4-live")

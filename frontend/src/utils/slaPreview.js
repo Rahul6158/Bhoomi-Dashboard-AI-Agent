@@ -27,15 +27,18 @@ export function parseLocalDateTime(dateStr, timeStr) {
 export function formatDurationHours(hours) {
   if (hours === null || hours === undefined || Number.isNaN(Number(hours))) return '—';
   const totalMinutes = Math.round(Math.max(0, Number(hours)) * 60);
-  const days = Math.floor(totalMinutes / (24 * 60));
+  const totalDays = Math.floor(totalMinutes / (24 * 60));
+  const months = Math.floor(totalDays / 30);
+  const days = totalDays % 30;
   const remAfterDays = totalMinutes % (24 * 60);
   const hrs = Math.floor(remAfterDays / 60);
   const mins = remAfterDays % 60;
 
   const parts = [];
+  if (months > 0) parts.push(`${months} ${months === 1 ? 'month' : 'months'}`);
   if (days > 0) parts.push(`${days} ${days === 1 ? 'day' : 'days'}`);
   if (hrs > 0) parts.push(`${hrs} ${hrs === 1 ? 'hr' : 'hrs'}`);
-  if (mins > 0 || parts.length === 0) parts.push(`${mins} ${mins === 1 ? 'min' : 'mins'}`);
+  if (months === 0 && (mins > 0 || parts.length === 0)) parts.push(`${mins} ${mins === 1 ? 'min' : 'mins'}`);
   return parts.join(' ');
 }
 

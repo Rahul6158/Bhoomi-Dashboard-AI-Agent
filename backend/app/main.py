@@ -10,6 +10,7 @@ from app.api.assistant import router as assistant_router
 from app.api.voice import router as voice_router
 from app.integrations.sheet_store import sheet_store
 from app.middleware.security import ProductionMiddleware
+from rpc_router import router as rpc_router
 
 logging.basicConfig(
     level=logging.INFO,
@@ -50,3 +51,4 @@ def health():
 app.include_router(assistant_router)
 app.include_router(analytics_router)
 app.include_router(voice_router)
+app.include_router(rpc_router)

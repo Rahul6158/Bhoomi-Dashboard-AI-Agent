@@ -4,6 +4,7 @@ import { api } from '../../services/api';
 import { useToast } from '../../context/ToastContext';
 import { StatusBadge } from '../../components/common/StatusBadge';
 import { EmptyState } from '../../components/common/EmptyState';
+import { formatDurationHours } from '../../utils/slaPreview';
 
 export function PendingTickets() {
   const toast = useToast();
@@ -65,8 +66,22 @@ export function PendingTickets() {
                     <td className="px-4 py-3 text-slate-600">{t.assignedTo || '—'}</td>
                     <td className="px-4 py-3"><StatusBadge status={t.fileStatus} /></td>
                     <td className="px-4 py-3 text-slate-600">{t.startDate} {t.startTime}</td>
-                    <td className="px-4 py-3 font-semibold text-amber-700 tabular-nums">
-                      {t.pendingAgingHours !== null ? `${t.pendingAgingHours}h` : '—'}
+                    <td className="px-4 py-3 whitespace-nowrap">
+                      {t.pendingAgingHours !== null && t.pendingAgingHours !== undefined ? (
+                        <span
+                          className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold border tabular-nums ${
+                            Number(t.pendingAgingHours) < 24
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : Number(t.pendingAgingHours) > 48
+                                ? 'bg-red-50 text-red-700 border-red-200'
+                                : 'bg-amber-50 text-amber-700 border-amber-200'
+                          }`}
+                        >
+                          {formatDurationHours(t.pendingAgingHours)}
+                        </span>
+                      ) : (
+                        '—'
+                      )}
                     </td>
                     <td className="px-4 py-3 text-right">
                       <Link to={`/tickets/${encodeURIComponent(t.recordId)}`} className="text-xs font-semibold text-blue-600 hover:underline">

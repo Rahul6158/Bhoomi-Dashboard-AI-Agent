@@ -632,7 +632,7 @@ export function UpdateTicket() {
             <div className="px-6 py-4 border-t border-slate-200 bg-slate-50/70 rounded-b-2xl flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
                 <div className="flex items-center gap-1.5 text-xs text-slate-600" title="File Sent to Scrutiny → Resolution End">
-                  <span className="font-semibold text-slate-700">Scrutiny SLA:</span>
+                  <span className="font-semibold text-slate-700">Total Scrutiny SLA:</span>
                   <strong className="text-slate-900 tabular-nums">
                     {formatDurationHours(slaPreview.scrutinySla?.hours)}
                   </strong>
@@ -644,7 +644,7 @@ export function UpdateTicket() {
                 </div>
                 <span className="hidden sm:inline-block h-4 w-px bg-slate-200" aria-hidden="true" />
                 <div className="flex items-center gap-1.5 text-xs text-slate-600" title="Start Date/Time → End Date/Time">
-                  <span className="font-semibold text-slate-700">Resolution SLA:</span>
+                  <span className="font-semibold text-slate-700">Actual Scrutiny SLA:</span>
                   <strong className="text-slate-900 tabular-nums">
                     {formatDurationHours(slaPreview.resolutionSla?.hours)}
                   </strong>
