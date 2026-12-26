@@ -17,6 +17,7 @@ export function CustomSelect({
   const [openUp, setOpenUp] = useState(false);
   const [maxListHeight, setMaxListHeight] = useState(256);
   const containerRef = useRef(null);
+  const listboxRef = useRef(null);
 
   const open = isOpen !== undefined ? Boolean(isOpen) : internalOpen;
 
@@ -48,6 +49,21 @@ export function CustomSelect({
       containerRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }
   }, [isOpen]);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const onScrollDropdown = (e) => {
+      const el = listboxRef.current;
+      if (!el) return;
+      const dir = String(e.detail?.direction || 'down').toLowerCase();
+      if (dir === 'top') el.scrollTo({ top: 0, behavior: 'smooth' });
+      else if (dir === 'bottom') el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+      else if (dir === 'up') el.scrollBy({ top: -160, behavior: 'smooth' });
+      else el.scrollBy({ top: 160, behavior: 'smooth' });
+    };
+    window.addEventListener('bhoomi:scroll-dropdown', onScrollDropdown);
+    return () => window.removeEventListener('bhoomi:scroll-dropdown', onScrollDropdown);
+  }, [open]);
 
   const toggleOpen = () => {
     setOpenState((prev) => !prev);
@@ -93,8 +109,8 @@ export function CustomSelect({
               : 'border-slate-200 bg-white hover:border-slate-300'
         }`}
       >
-        <span className={`truncate ${selectedItem ? 'text-[#141414] font-medium' : 'text-slate-400'}`}>
-          {selectedItem ? selectedItem.label : placeholder}
+        <span className={`truncate ${selectedItem || value ? 'text-[#141414] font-medium' : 'text-slate-400'}`}>
+          {selectedItem ? selectedItem.label : value || placeholder}
         </span>
         <ChevronDown
           className={`h-4 w-4 text-slate-500 shrink-0 transition-transform duration-150 ${
@@ -105,6 +121,7 @@ export function CustomSelect({
 
       {open && (
         <ul
+          ref={listboxRef}
           role="listbox"
           style={{ maxHeight: `${maxListHeight}px` }}
           className={`custom-scrollbar absolute ${

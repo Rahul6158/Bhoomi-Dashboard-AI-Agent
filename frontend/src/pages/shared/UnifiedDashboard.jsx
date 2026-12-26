@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   FolderKanban,
@@ -42,6 +42,7 @@ import {
   LabelList,
 } from 'recharts';
 import { api, getCachedResult, invalidateReadCache } from '../../services/api';
+import { matchesHighlight, scrollActiveHighlightIntoView } from '../../utils/microHighlight';
 import { FilterMultiSelect } from '../../components/common/FilterMultiSelect';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
@@ -263,6 +264,8 @@ export function UnifiedDashboard() {
   const [proposalChartsOverride, setProposalChartsOverride] = useState(null);
   const [fallbackAppCharts, setFallbackAppCharts] = useState({ '1.0': null, '2.0': null });
   const [fallbackAppKpis, setFallbackAppKpis] = useState({ '1.0': null, '2.0': null });
+  const [walkthrough, setWalkthrough] = useState(null);
+  const [microHighlightKey, setMicroHighlightKey] = useState(null);
   const [fallbackPendingAging, setFallbackPendingAging] = useState(null);
   const [kpiListModalMode, setKpiListModalMode] = useState(null); // null | 'pending' | 'inProgress'
   const [pendingModalTickets, setPendingModalTickets] = useState([]);
@@ -557,6 +560,13 @@ export function UnifiedDashboard() {
     );
   }, [filters, datePreset, kpis]);
 
+  const chartsRef = useRef(charts);
+  chartsRef.current = charts;
+  const empAnalyticsRef = useRef(empAnalytics);
+  empAnalyticsRef.current = empAnalytics;
+  const openIssueFilesModalRef = useRef(openIssueFilesModal);
+  openIssueFilesModalRef.current = openIssueFilesModal;
+
   useEffect(() => {
     const applyActions = (actions) => {
       if (!Array.isArray(actions) || actions.length === 0) return;
@@ -583,11 +593,42 @@ export function UnifiedDashboard() {
 
       for (const act of actions) {
         if (act.type === 'apply_filter' && act.payload) {
+          const permitSynonyms = {
+            bp: 'Building Permission',
+            building: 'Building Permission',
+            'building permission': 'Building Permission',
+            lp: 'Layout Permission',
+            layout: 'Layout Permission',
+            'layout permission': 'Layout Permission',
+            oc: 'Occupancy Certificate',
+            occupancy: 'Occupancy Certificate',
+            'occupancy certificate': 'Occupancy Certificate',
+          };
+          const optMap = {
+            application: options['Application'] || [],
+            permitType: options['Permit Type'] || [],
+            fileStatus: options['File Status'] || ['Pending', 'In Progress', 'Resolved', 'On Hold'],
+            supportReason: options['Scrutiny Support Reason'] || options['Scruitny Support Reason'] || [],
+            supportedBy: options['Supported By'] || [],
+          };
           setFilters((prev) => {
             const next = { ...prev };
             Object.entries(act.payload).forEach(([k, v]) => {
               const targetKey = keyMap[k] || k;
-              next[targetKey] = !v || String(v).toLowerCase() === 'all' ? '' : String(v);
+              const rawStr = String(v ?? '').trim();
+              if (!rawStr || rawStr.toLowerCase() === 'all') {
+                next[targetKey] = '';
+                return;
+              }
+              const canonical = targetKey === 'permitType'
+                ? (permitSynonyms[rawStr.toLowerCase()] || rawStr)
+                : rawStr;
+              const list = optMap[targetKey] || [];
+              const exact = list.find((o) => String(o).trim().toLowerCase() === canonical.toLowerCase());
+              const partial = !exact
+                ? list.find((o) => String(o).trim().toLowerCase().includes(canonical.toLowerCase()))
+                : null;
+              next[targetKey] = exact || partial || canonical;
             });
             return next;
           });
@@ -626,9 +667,11 @@ export function UnifiedDashboard() {
           });
         } else if (act.type === 'focus_section' && act.payload) {
           const sec = String(act.payload.section || '').toLowerCase();
-          const tab = act.payload.tab;
+          const tab = act.payload.tab || (['issues', 'proposals', 'permits', 'employees'].includes(sec) ? 'chart' : null);
           const itemName = String(act.payload.item_name || '').trim();
           const q = itemName.toLowerCase();
+          const highlightOnly = Boolean(act.payload.highlight_only);
+          const showFiles = Boolean(act.payload.show_files);
 
           if (sec === 'kpis') {
             window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -662,31 +705,53 @@ export function UnifiedDashboard() {
               else if (sec === 'permits') setPermitSectionTab(tab);
               else if (sec === 'employees') setEmpSectionTab(tab);
             }
+            const curCharts = chartsRef.current || {};
+            const curEmpAnalytics = empAnalyticsRef.current || {};
             if (q) {
               if (sec === 'employees') {
-                const emps = empAnalytics?.supportPerformance || [];
+                const emps = curEmpAnalytics?.supportPerformance || [];
                 const found = emps.find((e) => String(e.employeeName || '').toLowerCase().includes(q));
                 const targetName = found?.employeeName || itemName;
                 setHoveredEmp(targetName);
                 setTimeout(() => setHoveredEmp((cur) => (cur === targetName ? null : cur)), 5500);
+                if (!highlightOnly && found) {
+                  setSelectedEmpModal(found);
+                }
               } else if (sec === 'issues') {
-                const issues = charts?.supportReasonDistribution || [];
+                const issues = curCharts?.supportReasonDistribution || [];
                 const found = issues.find((i) => String(i.name || '').toLowerCase().includes(q));
                 const targetName = found?.name || itemName;
                 setHoveredIssue(targetName);
                 setTimeout(() => setHoveredIssue((cur) => (cur === targetName ? null : cur)), 5500);
+                if (!highlightOnly) {
+                  if (showFiles && openIssueFilesModalRef.current) {
+                    openIssueFilesModalRef.current(targetName, 'all', 'all');
+                  } else if (found) {
+                    setIssueYear(CURRENT_YEAR);
+                    setIssueMonth('all');
+                    setSelectedIssue(found);
+                  }
+                }
               } else if (sec === 'proposals') {
-                const proposals = charts?.proposalCategoryDistribution || [];
+                const proposals = curCharts?.proposalCategoryDistribution || [];
                 const found = proposals.find((p) => String(p.name || '').toLowerCase().includes(q));
                 const targetName = found?.name || itemName;
                 setHoveredProposal(targetName);
                 setTimeout(() => setHoveredProposal((cur) => (cur === targetName ? null : cur)), 5500);
+                if (!highlightOnly && found) {
+                  setSelectedProposal(found);
+                }
               } else if (sec === 'permits') {
-                const permits = charts?.permitTypeDistribution || [];
+                const permits = curCharts?.permitTypeDistribution || [];
                 const found = permits.find((p) => String(p.name || '').toLowerCase().includes(q));
                 const targetName = found?.name || itemName;
                 setHoveredPermit(targetName);
                 setTimeout(() => setHoveredPermit((cur) => (cur === targetName ? null : cur)), 5500);
+                if (!highlightOnly && found) {
+                  setPermitYear(CURRENT_YEAR);
+                  setPermitMonth('all');
+                  setSelectedPermit(found);
+                }
               }
             }
             setTimeout(() => {
@@ -696,6 +761,22 @@ export function UnifiedDashboard() {
               }
             }, 90);
           }
+        } else if (act.type === 'close_modal') {
+          setSelectedEmpModal(null);
+          setSelectedIssue(null);
+          setSelectedPermit(null);
+          setPermitIssueFilter(null);
+          setSelectedProposal(null);
+          setProposalPermitFilter(null);
+          setIssueFilesModal(null);
+          setKpiListModalMode(null);
+        } else if (act.type === 'start_walkthrough' && Array.isArray(act.payload?.steps) && act.payload.steps.length > 0) {
+          setWalkthrough({
+            steps: act.payload.steps,
+            index: 0,
+            auto: true,
+            intervalMs: Number(act.payload.interval_ms) || 4500,
+          });
         }
       }
     };
@@ -716,6 +797,118 @@ export function UnifiedDashboard() {
       window.removeEventListener('bhoomi:data-mutated', onDataMutated);
     };
   }, [loadData]);
+
+  useEffect(() => {
+    if (!walkthrough || !Array.isArray(walkthrough.steps) || walkthrough.steps.length === 0) return undefined;
+    const step = walkthrough.steps[walkthrough.index];
+    if (!step) return undefined;
+
+    if (step.section === 'filters' || step.section === 'kpis') {
+      setCollapsedSections({
+        proposal: true,
+        issue: true,
+        employee: true,
+        tracking: true,
+        permit: true,
+      });
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } else {
+      const collapseKeyMap = {
+        issues: 'issue',
+        proposals: 'proposal',
+        permits: 'permit',
+        employees: 'employee',
+        tracking: 'tracking',
+      };
+      const cKey = collapseKeyMap[step.section];
+      if (cKey) {
+        // Open only the section currently being explained and keep the rest collapsed
+        setCollapsedSections({
+          proposal: cKey !== 'proposal',
+          issue: cKey !== 'issue',
+          employee: cKey !== 'employee',
+          tracking: cKey !== 'tracking',
+          permit: cKey !== 'permit',
+        });
+      }
+      if (step.tab) {
+        if (step.section === 'issues') setIssueSectionTab(step.tab);
+        else if (step.section === 'proposals') setProposalSectionTab(step.tab);
+        else if (step.section === 'permits') setPermitSectionTab(step.tab);
+        else if (step.section === 'employees') setEmpSectionTab(step.tab);
+      }
+      setTimeout(() => {
+        const el = document.getElementById(`section-${step.section}`);
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 100);
+    }
+
+    if (!walkthrough.auto) return undefined;
+    const timer = setTimeout(() => {
+      setWalkthrough((prev) => {
+        if (!prev || !prev.auto) return prev;
+        if (prev.index + 1 >= prev.steps.length) {
+          return null;
+        }
+        return { ...prev, index: prev.index + 1 };
+      });
+    }, walkthrough.intervalMs || 8500);
+    return () => clearTimeout(timer);
+  }, [walkthrough]);
+
+  useEffect(() => {
+    const onWalkthroughSync = (e) => {
+      const sec = e.detail?.section;
+      if (!sec) return;
+      setWalkthrough((prev) => {
+        if (!prev || !Array.isArray(prev.steps)) return prev;
+        const idx = prev.steps.findIndex((s) => s.section === sec);
+        if (idx === -1) return prev;
+        return { ...prev, index: idx, auto: false };
+      });
+    };
+    const onWalkthroughEnd = () => {
+      setTimeout(() => {
+        setWalkthrough((prev) => (prev && !prev.auto ? null : prev));
+      }, 1200);
+    };
+    window.addEventListener('bhoomi:walkthrough-sync', onWalkthroughSync);
+    window.addEventListener('bhoomi:walkthrough-end', onWalkthroughEnd);
+
+    const onMicroHighlight = (e) => {
+      const { key, kind } = e.detail || {};
+      if (!key) return;
+      setMicroHighlightKey(key);
+      if (kind === 'kpi') setHighlightedKpi(key);
+      else if (kind === 'employee') setHoveredEmp(key);
+      else if (kind === 'issue') setHoveredIssue(key);
+      else if (kind === 'permit') setHoveredPermit(key);
+      else if (kind === 'row') scrollActiveHighlightIntoView();
+    };
+    const onMicroClear = () => {
+      setMicroHighlightKey(null);
+      setHighlightedKpi(null);
+      setHoveredEmp(null);
+      setHoveredIssue(null);
+      setHoveredPermit(null);
+      setHoveredProposal(null);
+    };
+    window.addEventListener('bhoomi:micro-highlight', onMicroHighlight);
+    window.addEventListener('bhoomi:micro-highlight-clear', onMicroClear);
+
+    return () => {
+      window.removeEventListener('bhoomi:walkthrough-sync', onWalkthroughSync);
+      window.removeEventListener('bhoomi:walkthrough-end', onWalkthroughEnd);
+      window.removeEventListener('bhoomi:micro-highlight', onMicroHighlight);
+      window.removeEventListener('bhoomi:micro-highlight-clear', onMicroClear);
+    };
+  }, []);
+
+  const activeWalkthroughSection = walkthrough?.steps?.[walkthrough.index]?.section || null;
+  const walkthroughRing = (sec) =>
+    activeWalkthroughSection === sec
+      ? 'ring-2 ring-blue-500 ring-offset-2 shadow-lg transition-all duration-300'
+      : '';
 
   const filesPerDayAvg = useMemo(() => {
     if (dailyData.length === 0) return 0;
@@ -2677,8 +2870,9 @@ export function UnifiedDashboard() {
 
         {/* Filter Bar with Labels Above Dropdowns (Collapsible Filters tab on mobile) */}
         <div
+          id="section-filters"
           className={`${mobileFiltersOpen ? 'grid' : 'hidden'
-            } md:grid bg-white rounded-2xl border border-[#E7E0D3] px-4 py-3 shadow-sm grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5`}
+            } md:grid bg-white rounded-2xl border border-[#E7E0D3] px-4 py-3 shadow-sm grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5 ${walkthroughRing('filters')}`}
         >
           <div>
             <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
@@ -2767,7 +2961,7 @@ export function UnifiedDashboard() {
       </div>
 
       {/* 5 Executive KPI Cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-4">
+      <div id="section-kpis" className={`grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-4 rounded-2xl ${walkthroughRing('kpis')}`}>
         <KpiCard
           title="Total Applications"
           highlighted={highlightedKpi === 'total'}
@@ -2853,7 +3047,7 @@ export function UnifiedDashboard() {
       </div>
 
       {/* Proposal Category Distribution Container */}
-      <div id="section-proposals" className="apple-reveal apple-card bg-white rounded-xl border border-[#E7E0D3] shadow-xs overflow-hidden scroll-mt-20">
+      <div id="section-proposals" className={`apple-reveal apple-card bg-white rounded-xl border border-[#E7E0D3] shadow-xs overflow-hidden scroll-mt-20 ${walkthroughRing('proposals')}`}>
         <div className={`px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 ${collapsedSections.proposal ? '' : 'border-b border-slate-200'}`}>
           <div className="flex flex-wrap items-center gap-4">
             <button
@@ -3062,7 +3256,7 @@ export function UnifiedDashboard() {
         )}
       </div>
       {/* Issue-Wise Monthly Matrix Table (Rows: Issues, Columns: Months) */}
-      <div id="section-issues" className="apple-reveal apple-card bg-white rounded-xl border border-[#E7E0D3] shadow-xs overflow-hidden scroll-mt-20">
+      <div id="section-issues" className={`apple-reveal apple-card bg-white rounded-xl border border-[#E7E0D3] shadow-xs overflow-hidden scroll-mt-20 ${walkthroughRing('issues')}`}>
         <div className={`px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 ${collapsedSections.issue ? '' : 'border-b border-slate-200'}`}>
           <div className="flex flex-wrap items-center gap-4">
             <button
@@ -3677,7 +3871,7 @@ export function UnifiedDashboard() {
       </div>
 
       {/* Employee Performance Main Section */}
-      <div id="section-employees" className="apple-reveal apple-card bg-white rounded-xl border border-[#E7E0D3] shadow-xs overflow-hidden scroll-mt-20">
+      <div id="section-employees" className={`apple-reveal apple-card bg-white rounded-xl border border-[#E7E0D3] shadow-xs overflow-hidden scroll-mt-20 ${walkthroughRing('employees')}`}>
         <div className={`px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 ${collapsedSections.employee ? '' : 'border-b border-slate-200'}`}>
           <div className="flex flex-wrap items-center gap-4">
             <button
@@ -3912,7 +4106,7 @@ export function UnifiedDashboard() {
       </div>
 
       {/* File-Wise Tracking (Admin: all files | User: files taken up by user) */}
-      <div id="section-tracking" className="apple-reveal apple-card bg-white rounded-xl border border-[#E7E0D3] shadow-xs overflow-hidden scroll-mt-20">
+      <div id="section-tracking" className={`apple-reveal apple-card bg-white rounded-xl border border-[#E7E0D3] shadow-xs overflow-hidden scroll-mt-20 ${walkthroughRing('tracking')}`}>
         <div className={`px-5 py-4 flex flex-wrap items-center justify-between gap-3 ${collapsedSections.tracking ? '' : 'border-b border-slate-200'}`}>
           <button
             type="button"
@@ -4192,14 +4386,17 @@ export function UnifiedDashboard() {
                       const hasMultiple = (rec.entryCount || 1) > 1 && Array.isArray(rec.history);
                       const isExpanded = expandedTrackFile === rec.fileNo;
                       const isRepeat = (rec.entryCount || 0) >= 3 || (Number(rec.resubmissionCount) || 0) >= 3;
+                      const isRowHighlighted = matchesHighlight(microHighlightKey, rec.fileNo, rec.recordId, rec.ticketNo);
                       const extraIssues = Array.isArray(rec.issues) && rec.issues.length > 1 ? rec.issues.length - 1 : 0;
                       const colCount = user?.role !== 'scrutiny_officer' ? 9 : 8;
                       return (
                         <Fragment key={rec.fileNo || rec.recordId}>
                           <tr
+                            data-highlight-active={isRowHighlighted ? 'true' : undefined}
                             onClick={() => hasMultiple && setExpandedTrackFile(isExpanded ? null : rec.fileNo)}
-                            className={`group transition-colors ${hasMultiple ? 'cursor-pointer' : ''} ${isExpanded ? 'bg-[#FAF7F2]' : 'hover:bg-[#FAF7F2]'
-                              }`}
+                            className={`group transition-colors ${hasMultiple ? 'cursor-pointer' : ''} ${
+                              isRowHighlighted ? 'civit-micro-highlight' : isExpanded ? 'bg-[#FAF7F2]' : 'hover:bg-[#FAF7F2]'
+                            }`}
                           >
                             <td
                               className={`sticky left-0 z-10 px-2.5 py-2 font-semibold text-blue-700 whitespace-nowrap border-r border-slate-200/70 transition-colors ${isExpanded ? 'bg-[#FAF7F2]' : 'bg-white group-hover:bg-[#FAF7F2]'
@@ -4389,7 +4586,7 @@ export function UnifiedDashboard() {
       </div>
 
       {/* Unified Permit Category & Donut Visualization Container */}
-      <div id="section-permits" className="apple-reveal apple-card bg-white rounded-xl border border-[#E7E0D3] shadow-xs overflow-hidden scroll-mt-20">
+      <div id="section-permits" className={`apple-reveal apple-card bg-white rounded-xl border border-[#E7E0D3] shadow-xs overflow-hidden scroll-mt-20 ${walkthroughRing('permits')}`}>
         <div className={`px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 ${collapsedSections.permit ? '' : 'border-b border-slate-200'}`}>
           <div className="flex flex-wrap items-center gap-4">
             <button

@@ -112,8 +112,29 @@ class AgentImprovementsTests(unittest.TestCase):
     def test_date_time_normalizers(self):
         self.assertEqual(_norm_date("25/12/2026"), "2026-12-25")
         self.assertEqual(_norm_date("12th Oct 2026"), "2026-10-12")
+        self.assertRegex(_norm_date("today"), r"^\d{4}-\d{2}-\d{2}$")
+        self.assertRegex(_norm_date("yesterday"), r"^\d{4}-\d{2}-\d{2}$")
         self.assertEqual(_norm_time("2:30 pm"), "14:30")
         self.assertEqual(_norm_time("12:05 am"), "00:05")
+        self.assertEqual(_norm_time("10 am"), "10:00")
+        self.assertEqual(_norm_time("3pm"), "15:00")
+        self.assertEqual(_norm_time("10 30 pm"), "22:30")
+
+    def test_scroll_dropdown_action(self):
+        ctx = DashboardContext(dashboard_id="new")
+        actions = []
+        res = execute_tool(
+            name="create_record",
+            args={"scroll_dropdown": "down"},
+            context=ctx,
+            collected_actions=actions,
+            collected_charts=[],
+            collected_confirmations=[],
+            provider=DummyProvider(),
+        )
+        self.assertEqual(res["status"], "scrolled_dropdown")
+        self.assertEqual(actions[0].type, "scroll_form_dropdown")
+        self.assertEqual(actions[0].payload["direction"], "down")
 
     def test_create_record_conditional_required_and_dropdown_validation(self):
         ctx = DashboardContext(
@@ -210,6 +231,56 @@ class AgentImprovementsTests(unittest.TestCase):
         self.assertEqual(res["prefilled"]["endDate"], "2026-12-26")
         self.assertEqual(res["prefilled"]["endTime"], "16:45")
         self.assertEqual([a.type for a in actions], ["open_file", "prefill_ticket_update", "submit_ticket_update"])
+
+    def test_open_file_by_position_and_explorer_filter(self):
+        from app.providers.sheets_provider import _normalize_permit_value
+
+        self.assertEqual(_normalize_permit_value("BP"), "building permission")
+        self.assertEqual(_normalize_permit_value("LP"), "layout permission")
+
+        # 1. apply_filter on explorer should NOT force navigate back to overview
+        ctx_explorer = DashboardContext(dashboard_id="explorer", active_filters={"permit_type": "All"})
+        filter_actions = []
+        execute_tool(
+            name="apply_filter",
+            args={"permit_type": "Building Permission"},
+            context=ctx_explorer,
+            collected_actions=filter_actions,
+            collected_charts=[],
+            collected_confirmations=[],
+            provider=DummyProvider(),
+        )
+        self.assertEqual([a.type for a in filter_actions], ["apply_filter"])
+
+        # 2. open_file(position="first") uses visible_records on explorer
+        class ExplorerProvider(DummyProvider):
+            def find_record(self, identifier: str):
+                if identifier == "SCR-100042":
+                    return {"_row": 43, "Record ID": "SCR-100042", "File No.": "BP-FILE-42", "Permit Type": "Building Permission"}
+                return None
+
+            def search_rows(self, **kwargs):
+                return {"matched_count": 1, "rows": [{"_row": 43, "Record ID": "SCR-100042", "File No.": "BP-FILE-42", "Permit Type": "Building Permission"}]}
+
+        ctx_vis = DashboardContext(
+            dashboard_id="explorer",
+            active_filters={"permit_type": "Building Permission"},
+            visible_metrics={"visible_records": [{"recordId": "SCR-100042", "fileNo": "BP-FILE-42"}]},
+        )
+        open_actions = []
+        res_open = execute_tool(
+            name="open_file",
+            args={"position": "first"},
+            context=ctx_vis,
+            collected_actions=open_actions,
+            collected_charts=[],
+            collected_confirmations=[],
+            provider=ExplorerProvider(),
+        )
+        self.assertEqual(res_open["status"], "opened")
+        self.assertEqual(res_open["record"]["File No."], "BP-FILE-42")
+        self.assertEqual(open_actions[0].type, "open_file")
+        self.assertEqual(open_actions[0].payload["route"], "/tickets/SCR-100042")
 
 
 if __name__ == "__main__":

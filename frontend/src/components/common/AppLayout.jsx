@@ -82,6 +82,7 @@ export function AppLayout() {
     return {
       application: ['All', ...(opts['Application'] || opts.application || [])],
       permit_type: ['All', ...(opts['Permit Type'] || opts.permitType || [])],
+      proposal_category: ['All', ...(opts['Proposal Category'] || opts.proposalCategory || [])],
       file_status: ['All', ...(opts['File Status'] || opts.fileStatus || ['Pending', 'In Progress', 'Resolved', 'On Hold'])],
       support_reason: ['All', ...(opts['Scrutiny Support Reason'] || opts['Scruitny Support Reason'] || opts.supportReason || [])],
       supported_by: ['All', ...(opts['Supported By'] || opts.supportedBy || empNames)],
@@ -95,20 +96,22 @@ export function AppLayout() {
         ? { id: 'ticket_details', name: 'File / Ticket Details' }
         : { id: 'overview', name: 'APDPMS Scrutiny Dashboard' }
     );
-    const sameDash = liveState && liveState.dashboard_id === meta.id;
+    const sameDash =
+      liveState &&
+      (liveState.dashboard_id === meta.id || (meta.id === 'entry' && liveState.dashboard_id === 'new'));
     return {
       dashboard_id: meta.id,
       dashboard_name: meta.name,
       active_filters: sameDash && liveState.active_filters
         ? liveState.active_filters
         : {
-            application: 'All',
-            permit_type: 'All',
-            file_status: 'All',
-            support_reason: 'All',
-            supported_by: 'All',
-            date_range: 'all',
-          },
+          application: 'All',
+          permit_type: 'All',
+          file_status: 'All',
+          support_reason: 'All',
+          supported_by: 'All',
+          date_range: 'all',
+        },
       available_filters: availableFilters,
       available_pages: availablePages,
       visible_metrics: sameDash && liveState.visible_metrics ? liveState.visible_metrics : {},
@@ -218,7 +221,7 @@ export function AppLayout() {
             window.__bhoomiPendingActions = [];
             window.dispatchEvent(new CustomEvent('bhoomi:ui-actions', { detail: pending }));
           }
-        }, 80);
+        }, 180);
       } else {
         window.dispatchEvent(new CustomEvent('bhoomi:ui-actions', { detail: deferred }));
       }

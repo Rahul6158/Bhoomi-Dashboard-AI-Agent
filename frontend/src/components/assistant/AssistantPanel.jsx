@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bot,
   CheckCircle2,
@@ -13,6 +13,12 @@ import {
   Zap,
 } from 'lucide-react';
 import { EChart } from './EChart';
+import {
+  buildHighlightCandidates,
+  clearMicroHighlight,
+  emitMicroHighlight,
+  findMicroHighlightInTail,
+} from '../../utils/microHighlight';
 import './assistant.css';
 
 const SPEECH_LANGUAGES = [
@@ -126,6 +132,8 @@ function pickSmoothVoice(voices, lang) {
 
 function CivitRobot({ state = 'idle', size = 44 }) {
   // state: 'idle' | 'connecting' | 'listening' | 'speaking' | 'muted'
+  const isSpeaking = state === 'speaking';
+  const isListening = state === 'listening';
   return (
     <div className={`civit-robot-wrap state-${state}`} style={{ width: size, height: size }}>
       <svg
@@ -135,53 +143,75 @@ function CivitRobot({ state = 'idle', size = 44 }) {
         className="civit-robot-svg"
         aria-hidden="true"
       >
-        {/* Subtle Blueprint / Building Permit Skyline Backdrop */}
+        <defs>
+          <linearGradient id="civitHeadGrad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#334155" />
+            <stop offset="100%" stopColor="#1e293b" />
+          </linearGradient>
+          <linearGradient id="civitHatGrad" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stopColor="#fbbf24" />
+            <stop offset="100%" stopColor="#f59e0b" />
+          </linearGradient>
+        </defs>
+
+        {/* Antenna Beacon */}
+        <line x1="32" y1="6" x2="32" y2="12" stroke="#b45309" strokeWidth="2.2" strokeLinecap="round" />
+        <circle cx="32" cy="5.5" r="2.8" className="civit-antenna-dot" />
+
+        {/* Soft Headset Ear Cups */}
+        <rect x="9.5" y="29" width="4.5" height="12" rx="2.2" fill="#475569" />
+        <rect x="50" y="29" width="4.5" height="12" rx="2.2" fill="#475569" />
+
+        {/* Robot Head (Slate-Navy theme, not white, not harsh black) */}
+        <rect x="13.5" y="20" width="37" height="32" rx="12" fill="url(#civitHeadGrad)" stroke="#475569" strokeWidth="1.2" />
+
+        {/* Civil Engineer Yellow Hard Hat */}
         <path
-          d="M10 52V34h7v-8h9v26M38 52V28h8v8h8v16"
-          fill="none"
-          stroke="#cbd5e1"
-          strokeWidth="1.6"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          opacity="0.7"
+          d="M14.5 23.5c0-8 7.5-12.5 17.5-12.5s17.5 4.5 17.5 12.5H14.5z"
+          fill="url(#civitHatGrad)"
         />
+        <rect x="29.5" y="11" width="5" height="9" rx="2.5" fill="#fde68a" opacity="0.9" />
+        <rect x="11" y="22" width="42" height="3.6" rx="1.8" fill="#d97706" />
 
-        {/* Antenna Beacon above Hard Hat */}
-        <line x1="32" y1="5" x2="32" y2="11" stroke="#b45309" strokeWidth="2.4" strokeLinecap="round" />
-        <circle cx="32" cy="4.5" r="3" className="civit-antenna-dot" />
+        {/* Friendly Digital Faceplate */}
+        <rect x="18" y="27.5" width="28" height="18.5" rx="7" fill="#0f172a" stroke="#334155" strokeWidth="1" />
 
-        {/* Ears / Comms Headset */}
-        <rect x="10" y="29" width="4.5" height="12" rx="2.2" fill="#334155" />
-        <rect x="49.5" y="29" width="4.5" height="12" rx="2.2" fill="#334155" />
-
-        {/* Robot Head */}
-        <rect x="14" y="20" width="36" height="31" rx="10" fill="#141414" />
-
-        {/* Civil Engineer Hard Hat (Dome + Ridge + Brim) */}
-        <path
-          d="M14 23c0-8.5 7.5-13.5 18-13.5S50 14.5 50 23H14z"
-          fill="#f59e0b"
-        />
-        <rect x="29.5" y="9.5" width="5" height="11" rx="2.5" fill="#fbbf24" />
-        <rect x="10.5" y="21.5" width="43" height="4" rx="2" fill="#d97706" />
-
-        {/* Digital Visor */}
-        <rect x="18.5" y="27.5" width="27" height="14" rx="5.5" fill="#0f172a" stroke="#334155" strokeWidth="1.1" />
-
-        {/* Eyes */}
-        <circle cx="25.5" cy="34.5" r="2.7" className="civit-eye" />
-        <circle cx="38.5" cy="34.5" r="2.7" className="civit-eye" />
-
-        {/* Mouth / Voice Equalizer */}
-        {state === 'speaking' ? (
-          <g className="civit-voice-bars">
-            <rect x="24" y="43.5" width="2.8" height="4.5" rx="1.4" className="bar b1" />
-            <rect x="28.6" y="42" width="2.8" height="6" rx="1.4" className="bar b2" />
-            <rect x="33.2" y="42" width="2.8" height="6" rx="1.4" className="bar b3" />
-            <rect x="37.8" y="43.5" width="2.8" height="4.5" rx="1.4" className="bar b4" />
-          </g>
+        {/* Expressive Friendly Eyes */}
+        {isSpeaking || isListening ? (
+          <>
+            <circle cx="25.5" cy="34.5" r="2.8" className="civit-eye" />
+            <circle cx="38.5" cy="34.5" r="2.8" className="civit-eye" />
+            <circle cx="26.4" cy="33.5" r="0.9" fill="#e0f2fe" opacity="0.9" />
+            <circle cx="39.4" cy="33.5" r="0.9" fill="#e0f2fe" opacity="0.9" />
+          </>
         ) : (
-          <rect x="26" y="44.5" width="12" height="2.6" rx="1.3" className="civit-mouth-idle" />
+          <>
+            <circle cx="25.5" cy="34.5" r="2.6" className="civit-eye" />
+            <circle cx="38.5" cy="34.5" r="2.6" className="civit-eye" />
+            <circle cx="26.3" cy="33.6" r="0.8" fill="#e0f2fe" opacity="0.85" />
+            <circle cx="39.3" cy="33.6" r="0.8" fill="#e0f2fe" opacity="0.85" />
+          </>
+        )}
+
+        {/* Friendly Smile / Calm Speaking Indicator */}
+        {isSpeaking ? (
+          <path
+            d="M26.5 41.2 Q32 45.2 37.5 41.2"
+            fill="none"
+            stroke="#38bdf8"
+            strokeWidth="2.3"
+            strokeLinecap="round"
+            className="civit-mouth-speaking"
+          />
+        ) : (
+          <path
+            d="M26.5 41.2 Q32 44.2 37.5 41.2"
+            fill="none"
+            stroke="#94a3b8"
+            strokeWidth="2"
+            strokeLinecap="round"
+            className="civit-mouth-idle"
+          />
         )}
       </svg>
     </div>
@@ -289,6 +319,58 @@ export function AssistantPanel({ context, onExecuteActions, onDataMutated }) {
     }
   };
 
+const WALKTHROUGH_ORDER = ['filters', 'kpis', 'proposals', 'issues', 'employees', 'permits', 'tracking'];
+
+function detectWalkthroughSection(text, currentSection) {
+  const tail = String(text || '').slice(-140).toLowerCase();
+  if (!tail) return null;
+
+  // Use specific, unambiguous section cues so words like "permit type" inside "Top Filters" don't jump ahead
+  let candidate = null;
+  if (tail.includes('file tracking') || tail.includes('file-wise') || tail.includes('at the bottom')) {
+    candidate = 'tracking';
+  } else if (tail.includes('permit types') || tail.includes('permit distribution') || tail.includes('split between building')) {
+    candidate = 'permits';
+  } else if (tail.includes('team performance') || tail.includes('employee performance') || tail.includes('each team member')) {
+    candidate = 'employees';
+  } else if (tail.includes('common issues') || tail.includes('issue-wise') || tail.includes('get stuck')) {
+    candidate = 'issues';
+  } else if (tail.includes('proposal categories') || tail.includes('kinds of building') || tail.includes('applying for')) {
+    candidate = 'proposals';
+  } else if (tail.includes('summary cards') || tail.includes('five cards') || tail.includes('5 cards')) {
+    candidate = 'kpis';
+  } else if (tail.includes('top filters') || tail.includes('filter the whole') || tail.includes('filter everything')) {
+    candidate = 'filters';
+  }
+
+  if (!candidate) return null;
+  if (!currentSection) return candidate;
+
+  const curIdx = WALKTHROUGH_ORDER.indexOf(currentSection);
+  const nextIdx = WALKTHROUGH_ORDER.indexOf(candidate);
+  // Only move forward (at most +1 or +2 steps) to prevent jumping from Filters straight to Permits
+  if (nextIdx > curIdx && nextIdx <= curIdx + 2) {
+    return candidate;
+  }
+  return null;
+}
+
+  const lastWalkthroughSyncRef = useRef(null);
+  const walkthroughActiveRef = useRef(false);
+  const lastMicroKeyRef = useRef(null);
+  const highlightCandidates = useMemo(() => buildHighlightCandidates(context), [context]);
+  const highlightCandidatesRef = useRef(highlightCandidates);
+  highlightCandidatesRef.current = highlightCandidates;
+
+  const syncMicroHighlightFromText = (text) => {
+    if (walkthroughActiveRef.current) return;
+    const hit = findMicroHighlightInTail(text, highlightCandidatesRef.current);
+    if (hit && hit.key !== lastMicroKeyRef.current) {
+      lastMicroKeyRef.current = hit.key;
+      emitMicroHighlight(hit);
+    }
+  };
+
   const appendLiveTranscript = (role, chunk) => {
     setMessages((prev) => {
       const last = prev[prev.length - 1];
@@ -298,11 +380,32 @@ export function AssistantPanel({ context, onExecuteActions, onDataMutated }) {
           !last.text.endsWith(' ') &&
           !chunk.startsWith(' ') &&
           !/^[.,!?;:]/.test(chunk);
+        const nextText = last.text + (needsSpace ? ' ' : '') + chunk;
+        if (role === 'assistant') {
+          if (walkthroughActiveRef.current) {
+            const sec = detectWalkthroughSection(nextText, lastWalkthroughSyncRef.current);
+            if (sec && sec !== lastWalkthroughSyncRef.current) {
+              lastWalkthroughSyncRef.current = sec;
+              window.dispatchEvent(new CustomEvent('bhoomi:walkthrough-sync', { detail: { section: sec } }));
+            }
+          }
+          syncMicroHighlightFromText(nextText);
+        }
         const updated = {
           ...last,
-          text: last.text + (needsSpace ? ' ' : '') + chunk,
+          text: nextText,
         };
         return [...prev.slice(0, -1), updated];
+      }
+      if (role === 'assistant') {
+        if (walkthroughActiveRef.current) {
+          const sec = detectWalkthroughSection(chunk, lastWalkthroughSyncRef.current);
+          if (sec && sec !== lastWalkthroughSyncRef.current) {
+            lastWalkthroughSyncRef.current = sec;
+            window.dispatchEvent(new CustomEvent('bhoomi:walkthrough-sync', { detail: { section: sec } }));
+          }
+        }
+        syncMicroHighlightFromText(chunk);
       }
       const finalized = prev.map((m) => (m.streaming ? { ...m, streaming: false } : m));
       return [
@@ -357,6 +460,13 @@ export function AssistantPanel({ context, onExecuteActions, onDataMutated }) {
 
       if (data.actions?.length && onExecuteActions) {
         onExecuteActions(data.actions);
+      }
+      if (data.message) {
+        syncMicroHighlightFromText(data.message);
+        setTimeout(() => {
+          lastMicroKeyRef.current = null;
+          clearMicroHighlight();
+        }, 4500);
       }
 
       const hasChatArtifact = Boolean(data.chart || data.pending_confirmation);
@@ -414,10 +524,10 @@ export function AssistantPanel({ context, onExecuteActions, onDataMutated }) {
         prev.map((m) =>
           m.id === msgId
             ? {
-                ...m,
-                pendingConfirmation: null,
-                confirmationResult: result.message || (approved ? 'Confirmed' : 'Cancelled'),
-              }
+              ...m,
+              pendingConfirmation: null,
+              confirmationResult: result.message || (approved ? 'Confirmed' : 'Cancelled'),
+            }
             : m
         )
       );
@@ -646,10 +756,20 @@ export function AssistantPanel({ context, onExecuteActions, onDataMutated }) {
           appendLiveTranscript('assistant', msg.text);
         } else if (msg.type === 'turn_complete') {
           finalizeStreamingMessages();
+          walkthroughActiveRef.current = false;
+          lastWalkthroughSyncRef.current = null;
+          lastMicroKeyRef.current = null;
+          window.dispatchEvent(new CustomEvent('bhoomi:walkthrough-end'));
+          setTimeout(() => clearMicroHighlight(), 1500);
           setLiveStatus(micMutedRef.current ? 'Muted' : 'Listening...');
-        } else if (msg.type === 'ui_action' && msg.action) {
-          if (onExecuteActionsRef.current) {
-            onExecuteActionsRef.current([msg.action]);
+        } else if ((msg.type === 'ui_actions' && Array.isArray(msg.actions)) || (msg.type === 'ui_action' && msg.action)) {
+          const batch = msg.type === 'ui_actions' ? msg.actions : [msg.action];
+          if (batch.some((a) => a.type === 'start_walkthrough')) {
+            walkthroughActiveRef.current = true;
+            lastWalkthroughSyncRef.current = 'filters';
+          }
+          if (batch.length > 0 && onExecuteActionsRef.current) {
+            onExecuteActionsRef.current(batch);
           }
           setIsOpen(false);
           setDockPinned(false);
@@ -661,7 +781,7 @@ export function AssistantPanel({ context, onExecuteActions, onDataMutated }) {
               const existingActions = last.actions || [];
               return [
                 ...prev.slice(0, -1),
-                { ...last, actions: [...existingActions, msg.action] },
+                { ...last, actions: [...existingActions, ...batch] },
               ];
             }
             return [
@@ -669,8 +789,8 @@ export function AssistantPanel({ context, onExecuteActions, onDataMutated }) {
               {
                 id: `lv_act_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
                 role: 'assistant',
-                text: msg.action.label || `Executed ${msg.action.type}`,
-                actions: [msg.action],
+                text: batch.map((a) => a.label || `Executed ${a.type}`).join(' · '),
+                actions: batch,
               },
             ];
           });
@@ -776,6 +896,27 @@ export function AssistantPanel({ context, onExecuteActions, onDataMutated }) {
           </>
         )}
 
+        <button
+          type="button"
+          className="dock-robot-btn"
+          onClick={() => {
+            if (showDockControls && dockPinned) {
+              setDockPinned(false);
+              setDockExpanded(false);
+              if (liveConnected || liveConnecting) {
+                setDockMinimized(true);
+              }
+            } else {
+              setDockPinned(true);
+              setDockMinimized(false);
+              setDockExpanded(true);
+            }
+          }}
+          title={dockExpanded ? 'Collapse Civit dock' : 'Open Civit options'}
+        >
+          <CivitRobot state={robotState} size={44} />
+        </button>
+
         {showDockControls && (
           <>
             {!(liveConnected || liveConnecting) ? (
@@ -790,7 +931,6 @@ export function AssistantPanel({ context, onExecuteActions, onDataMutated }) {
               </button>
             ) : (
               <div className={`dock-live-pill ${liveConnected ? 'connected' : 'connecting'}`}>
-                <Radio size={16} className="pulse-icon" />
                 <span className="dock-live-status-text">
                   {liveStatus || 'Listening...'}
                 </span>
@@ -833,27 +973,6 @@ export function AssistantPanel({ context, onExecuteActions, onDataMutated }) {
             </button>
           </>
         )}
-
-        <button
-          type="button"
-          className="dock-robot-btn"
-          onClick={() => {
-            if (showDockControls && dockPinned) {
-              setDockPinned(false);
-              setDockExpanded(false);
-              if (liveConnected || liveConnecting) {
-                setDockMinimized(true);
-              }
-            } else {
-              setDockPinned(true);
-              setDockMinimized(false);
-              setDockExpanded(true);
-            }
-          }}
-          title={dockExpanded ? 'Collapse Civit dock' : 'Open Civit options'}
-        >
-          <CivitRobot state={robotState} size={44} />
-        </button>
       </div>
 
       {isOpen && (

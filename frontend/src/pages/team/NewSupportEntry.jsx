@@ -74,10 +74,14 @@ const FILL_STEP_MS = 160;
 function normalizeTimeHHMM(val) {
   const s = String(val ?? '').trim();
   if (!s) return '';
-  const m = s.match(/^(\d{1,2})[:.](\d{2})(?::\d{2})?\s*(am|pm)?$/i);
+  if (s.toLowerCase() === 'now') {
+    const d = new Date();
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  }
+  const m = s.match(/^(\d{1,2})(?:[:.\s](\d{2}))?(?::\d{2})?\s*(am|pm)?$/i);
   if (!m) return s;
   let hh = Number(m[1]);
-  const mm = Number(m[2]);
+  const mm = Number(m[2] || 0);
   const ampm = (m[3] || '').toLowerCase();
   if (ampm === 'pm' && hh < 12) hh += 12;
   else if (ampm === 'am' && hh === 12) hh = 0;
@@ -105,6 +109,18 @@ const MONTH_NAMES = {
 function normalizeDateISO(val) {
   const s = String(val ?? '').trim();
   if (!s) return '';
+  const low = s.toLowerCase();
+  if (low === 'today') return getLocalISODate(new Date());
+  if (low === 'yesterday') {
+    const d = new Date();
+    d.setDate(d.getDate() - 1);
+    return getLocalISODate(d);
+  }
+  if (low === 'tomorrow') {
+    const d = new Date();
+    d.setDate(d.getDate() + 1);
+    return getLocalISODate(d);
+  }
   if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
   const m = s.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
   if (m) {
@@ -122,6 +138,17 @@ function normalizeDateISO(val) {
     if (mon) return `${mdyText[3]}-${String(mon).padStart(2, '0')}-${String(Number(mdyText[2])).padStart(2, '0')}`;
   }
   return s;
+}
+
+function resolveDropdownMatch(val, optionList = [], fallbackToOthers = false) {
+  const s = String(val ?? '').trim();
+  if (!s) return { value: '', custom: '' };
+  const exact = optionList.find((o) => String(o).trim().toLowerCase() === s.toLowerCase());
+  if (exact) return { value: exact, custom: '' };
+  const partial = optionList.find((o) => String(o).trim().toLowerCase().includes(s.toLowerCase()));
+  if (partial) return { value: partial, custom: '' };
+  if (fallbackToOthers) return { value: 'Others', custom: s };
+  return { value: s, custom: '' };
 }
 
 function normalizeIncomingField(key, val) {
@@ -153,16 +180,63 @@ export function NewSupportEntry() {
   const pendingFieldsRef = useRef({});
   const inputRefs = useRef({});
 
+  const optionsRef = useRef({});
+  const proposalOptsRef = useRef([]);
+  const supportReasonOptsRef = useRef([]);
+  const supportedByOptsRef = useRef([]);
+  const empNamesRef = useRef([]);
+
+  const options = dropdowns?.options || {};
+  const employees = dropdowns?.employees || [];
+  const slaBands = dropdowns?.slaBands || [];
+  const canSelectAnyEmployee = user?.role === 'super_admin' || user?.role === 'administrator';
+
+  const supportedByOptions = useMemo(() => {
+    if (canSelectAnyEmployee) {
+      return employees.map((emp) => (typeof emp === 'string' ? emp : emp?.name)).filter(Boolean);
+    }
+    const selfName = user?.displayName || user?.name || '';
+    return selfName ? [selfName] : [];
+  }, [canSelectAnyEmployee, employees, user]);
+
+  const proposalCategoryOptions = useMemo(() => {
+    const base = options['Proposal Category'] || [];
+    return base.some((o) => String(o).toLowerCase() === 'others') ? base : [...base, 'Others'];
+  }, [options]);
+
+  const supportReasonOptions = useMemo(() => {
+    const base = options['Scrutiny Support Reason'] || [];
+    return base.some((o) => String(o).toLowerCase() === 'others') ? base : [...base, 'Others'];
+  }, [options]);
+
+  optionsRef.current = options;
+  proposalOptsRef.current = proposalCategoryOptions;
+  supportReasonOptsRef.current = supportReasonOptions;
+  supportedByOptsRef.current = supportedByOptions;
+  empNamesRef.current = employees.map((emp) => (typeof emp === 'string' ? emp : emp?.name)).filter(Boolean);
+
   useEffect(() => {
+    const isEntryRoute = typeof window !== 'undefined' && window.location.hash.includes('/entry');
     window.dispatchEvent(
       new CustomEvent('bhoomi:context-sync', {
         detail: {
-          dashboard_id: 'new',
-          visible_metrics: { entry_draft: form },
+          dashboard_id: isEntryRoute ? 'entry' : 'new',
+          visible_metrics: {
+            entry_draft: form,
+            form_options: {
+              permitType: options['Permit Type'] || [],
+              application: options['Application'] || [],
+              proposalCategory: proposalCategoryOptions,
+              supportReason: supportReasonOptions,
+              supportedBy: supportedByOptions,
+              assignedTo: empNamesRef.current,
+              fileStatus: options['File Status'] || ['Pending', 'In Progress', 'Resolved', 'On Hold'],
+            },
+          },
         },
       })
     );
-  }, [form]);
+  }, [form, options, proposalCategoryOptions, supportReasonOptions, supportedByOptions]);
 
   useEffect(() => {
     const clearFillTimers = (flushPending = false) => {
@@ -188,8 +262,32 @@ export function NewSupportEntry() {
         if (act.type === 'prefill_new_entry' && act.payload) {
           clearFillTimers(true);
           const { focusField, ...rawFields } = act.payload;
+          const resolveField = (k, v) => {
+            const norm = normalizeIncomingField(k, v);
+            if (k === 'permitType') return resolveDropdownMatch(norm, optionsRef.current['Permit Type'] || []).value;
+            if (k === 'application') return resolveDropdownMatch(norm, optionsRef.current['Application'] || []).value;
+            if (k === 'fileStatus') {
+              return resolveDropdownMatch(
+                norm,
+                optionsRef.current['File Status'] || ['Pending', 'In Progress', 'Resolved', 'On Hold']
+              ).value;
+            }
+            if (k === 'supportedBy') return resolveDropdownMatch(norm, supportedByOptsRef.current).value;
+            if (k === 'assignedTo') return resolveDropdownMatch(norm, empNamesRef.current).value;
+            if (k === 'proposalCategory') {
+              const m = resolveDropdownMatch(norm, proposalOptsRef.current, true);
+              if (m.custom) setCustomProposalCategory(m.custom);
+              return m.value;
+            }
+            if (k === 'supportReason') {
+              const m = resolveDropdownMatch(norm, supportReasonOptsRef.current, true);
+              if (m.custom) setCustomSupportReason(m.custom);
+              return m.value;
+            }
+            return norm;
+          };
           const fields = Object.fromEntries(
-            Object.entries(rawFields).map(([k, v]) => [k, normalizeIncomingField(k, v)])
+            Object.entries(rawFields).map(([k, v]) => [k, resolveField(k, v)])
           );
           const entries = Object.entries(fields).sort(([a], [b]) => {
             const ia = FIELD_ORDER.indexOf(a);
@@ -213,6 +311,7 @@ export function NewSupportEntry() {
             } else if (focusField) {
               setOpenDropdown(null);
               setActiveField(focusField);
+              inputRefs.current[focusField]?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
               inputRefs.current[focusField]?.focus?.();
             } else {
               setActiveField(null);
@@ -258,6 +357,7 @@ export function NewSupportEntry() {
               } else if (focusField) {
                 setOpenDropdown(null);
                 setActiveField(focusField);
+                inputRefs.current[focusField]?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
                 inputRefs.current[focusField]?.focus?.();
               } else {
                 setActiveField(null);
@@ -266,6 +366,12 @@ export function NewSupportEntry() {
             }, finishAt);
             fillTimersRef.current.push(tDone);
           }
+        } else if (act.type === 'scroll_form_dropdown') {
+          window.dispatchEvent(
+            new CustomEvent('bhoomi:scroll-dropdown', {
+              detail: { direction: act.payload?.direction || 'down' },
+            })
+          );
         } else if (act.type === 'close_form_dropdown') {
           setOpenDropdown(null);
           setActiveField(null);
@@ -325,29 +431,6 @@ export function NewSupportEntry() {
     return () => clearTimeout(timer);
   }, [form.fileNo]);
 
-  const options = dropdowns?.options || {};
-  const employees = dropdowns?.employees || [];
-  const slaBands = dropdowns?.slaBands || [];
-  const canSelectAnyEmployee = user?.role === 'super_admin' || user?.role === 'administrator';
-
-  const supportedByOptions = useMemo(() => {
-    if (canSelectAnyEmployee) {
-      return employees.map((emp) => (typeof emp === 'string' ? emp : emp?.name)).filter(Boolean);
-    }
-    const selfName = user?.displayName || user?.name || '';
-    return selfName ? [selfName] : [];
-  }, [canSelectAnyEmployee, employees, user]);
-
-  const proposalCategoryOptions = useMemo(() => {
-    const base = options['Proposal Category'] || [];
-    return base.some((o) => String(o).toLowerCase() === 'others') ? base : [...base, 'Others'];
-  }, [options]);
-
-  const supportReasonOptions = useMemo(() => {
-    const base = options['Scrutiny Support Reason'] || [];
-    return base.some((o) => String(o).toLowerCase() === 'others') ? base : [...base, 'Others'];
-  }, [options]);
-
   const slaPreview = useMemo(
     () =>
       computeSLAPreview(
@@ -398,10 +481,11 @@ export function NewSupportEntry() {
       nextErrors.customSupportReason = 'Required';
     }
     if (!form.fileStatus) nextErrors.fileStatus = 'Required';
+    const isClosedStatus = ['resolved', 'closed'].includes(String(form.fileStatus || '').trim().toLowerCase());
     if (!form.startDate) nextErrors.startDate = 'Required';
     if (!form.startTime) nextErrors.startTime = 'Required';
-    if (!form.endDate) nextErrors.endDate = 'Required';
-    if (!form.endTime) nextErrors.endTime = 'Required';
+    if (isClosedStatus && !form.endDate) nextErrors.endDate = 'Required';
+    if (isClosedStatus && !form.endTime) nextErrors.endTime = 'Required';
     if (!form.remarks.trim()) nextErrors.remarks = 'Required';
     if (form.resubmissionCount === '' || form.resubmissionCount === null || Number(form.resubmissionCount) < 0) {
       nextErrors.resubmissionCount = 'Required';
@@ -472,14 +556,12 @@ export function NewSupportEntry() {
   };
 
   const inputCls = (field, isEmpty = false) =>
-    `w-full rounded-lg border px-3 py-2 text-sm font-normal transition-all placeholder:font-normal placeholder:text-slate-400 focus:outline-none focus:bg-white focus:ring-2 focus:ring-slate-900/10 focus:border-slate-900 ${
-      isEmpty ? 'text-slate-400' : 'text-[#141414]'
-    } ${
-      errors[field]
-        ? 'border-red-400 bg-red-50/40'
-        : activeField === field
-          ? 'border-amber-500 bg-amber-50/30 ring-2 ring-amber-400/30'
-          : 'border-slate-200 bg-white hover:border-slate-300'
+    `w-full rounded-lg border px-3 py-2 text-sm font-normal transition-all placeholder:font-normal placeholder:text-slate-400 focus:outline-none focus:bg-white focus:ring-2 focus:ring-slate-900/10 focus:border-slate-900 ${isEmpty ? 'text-slate-400' : 'text-[#141414]'
+    } ${errors[field]
+      ? 'border-red-400 bg-red-50/40'
+      : activeField === field
+        ? 'border-amber-500 bg-amber-50/30 ring-2 ring-amber-400/30'
+        : 'border-slate-200 bg-white hover:border-slate-300'
     }`;
 
   const labelCls = 'block text-xs font-semibold tracking-tight text-slate-700 mb-1.5 truncate';
@@ -602,6 +684,7 @@ export function NewSupportEntry() {
             {errors.fileSentDate && <span className="ml-1 text-[10px] text-red-600">({errors.fileSentDate})</span>}
           </label>
           <input
+            ref={(el) => { inputRefs.current.fileSentDate = el; }}
             type="date"
             value={form.fileSentDate}
             onChange={(e) => handleChange('fileSentDate', e.target.value)}
@@ -615,6 +698,7 @@ export function NewSupportEntry() {
             {errors.fileAssignedConsole && <span className="ml-1 text-[10px] text-red-600">({errors.fileAssignedConsole})</span>}
           </label>
           <input
+            ref={(el) => { inputRefs.current.fileAssignedConsole = el; }}
             type="date"
             value={form.fileAssignedConsole}
             onChange={(e) => handleChange('fileAssignedConsole', e.target.value)}
@@ -702,6 +786,7 @@ export function NewSupportEntry() {
             {errors.startDate && <span className="ml-1 text-[10px] text-red-600">({errors.startDate})</span>}
           </label>
           <input
+            ref={(el) => { inputRefs.current.startDate = el; }}
             type="date"
             value={form.startDate}
             onChange={(e) => handleChange('startDate', e.target.value)}
@@ -729,6 +814,7 @@ export function NewSupportEntry() {
             {errors.endDate && <span className="ml-1 text-[10px] text-red-600">({errors.endDate})</span>}
           </label>
           <input
+            ref={(el) => { inputRefs.current.endDate = el; }}
             type="date"
             value={form.endDate}
             onChange={(e) => handleChange('endDate', e.target.value)}

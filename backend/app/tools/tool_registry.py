@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import calendar
-from datetime import datetime
+from datetime import datetime, timedelta
 import re
 import threading
 import time
@@ -303,6 +303,15 @@ TOOL_DECLARATIONS: list[dict[str, Any]] = [
     },
     {
         "type": "function",
+        "name": "close_modal",
+        "description": "Close any currently open drill-down modal or popup on the dashboard (issue, permit, proposal, employee, files, or KPI list modal).",
+        "parameters": {
+            "type": "object",
+            "properties": {},
+        },
+    },
+    {
+        "type": "function",
         "name": "reset_filters",
         "description": "Reset all active dashboard filters back to defaults.",
         "parameters": {"type": "object", "properties": {}},
@@ -361,16 +370,32 @@ TOOL_DECLARATIONS: list[dict[str, Any]] = [
     {
         "type": "function",
         "name": "open_file",
-        "description": "Find a specific file/ticket by File No., Ticket No., Record ID, or S.No, open its details page in the UI, and return all its fields so you can explain it.",
+        "description": "Find and open a file/ticket details page in the UI. Use 'identifier' for a specific File No., Ticket No., Record ID, or S.No; or use 'position' ('first', 'last', 'any', or 1-based index like '2') with optional 'filters' (e.g. permit_type, file_status) to open a file from the current view or filtered results.",
         "parameters": {
             "type": "object",
             "properties": {
                 "identifier": {
                     "type": "string",
-                    "description": "File No., Ticket No./Tracker No., Record ID, or S.No of the file to open.",
-                }
+                    "description": "Specific File No., Ticket No./Tracker No., Record ID, or S.No of the file to open.",
+                },
+                "position": {
+                    "type": "string",
+                    "description": "Relative selection when no exact identifier is given: 'first', 'last', 'any', or a 1-based index like '1', '2', '3'.",
+                },
+                "filters": {
+                    "type": "object",
+                    "description": "Optional filters to narrow the file selection (e.g. {'permit_type': 'Building Permission', 'file_status': 'Pending'}).",
+                },
+                "search": {
+                    "type": "string",
+                    "description": "Optional keyword search when selecting by position.",
+                },
+                "date_range": {
+                    "type": "string",
+                    "enum": DATE_RANGE_VALUES,
+                    "description": "Optional date range preset.",
+                },
             },
-            "required": ["identifier"],
         },
     },
     {
@@ -464,7 +489,15 @@ TOOL_DECLARATIONS: list[dict[str, Any]] = [
                     "enum": ["permitType", "application", "proposalCategory", "supportReason", "supportedBy", "assignedTo", "fileStatus"],
                     "description": "Optional dropdown field to highlight and open on screen.",
                 },
-                "close_dropdown": {"type": "boolean", "description": "Set true to close any open dropdowns on the form."},
+                "close_dropdown": {
+                    "type": "boolean",
+                    "description": "Set true to close any open dropdowns on the form.",
+                },
+                "scroll_dropdown": {
+                    "type": "string",
+                    "enum": ["down", "up", "top", "bottom"],
+                    "description": "Scroll the currently open form dropdown list up, down, to top, or to bottom.",
+                },
             },
         },
     },
@@ -502,6 +535,11 @@ TOOL_DECLARATIONS: list[dict[str, Any]] = [
                 "close_dropdown": {
                     "type": "boolean",
                     "description": "Set true to close any open dropdowns on the form.",
+                },
+                "scroll_dropdown": {
+                    "type": "string",
+                    "enum": ["down", "up", "top", "bottom"],
+                    "description": "Scroll the currently open form dropdown list up, down, to top, or to bottom.",
                 },
             },
         },
@@ -603,11 +641,14 @@ def _norm_time(val: Any) -> str:
     s = str(val or "").strip()
     if not s:
         return ""
-    m = re.match(r"^(\d{1,2})[:.](\d{2})(?::\d{2})?\s*(am|pm)?$", s, re.IGNORECASE)
+    low = s.lower()
+    if low in ("now", "current time"):
+        return datetime.now(IST).strftime("%H:%M")
+    m = re.match(r"^(\d{1,2})(?:[:.\s](\d{2}))?(?::\d{2})?\s*(am|pm)?$", s, re.IGNORECASE)
     if not m:
         return s
     hh = int(m.group(1))
-    mm = int(m.group(2))
+    mm = int(m.group(2) or 0)
     ampm = (m.group(3) or "").lower()
     if ampm == "pm" and hh < 12:
         hh += 12
@@ -622,6 +663,14 @@ def _norm_date(val: Any) -> str:
     s = str(val or "").strip()
     if not s:
         return ""
+    low = s.lower()
+    now_ist = datetime.now(IST)
+    if low == "today":
+        return now_ist.strftime("%Y-%m-%d")
+    if low == "yesterday":
+        return (now_ist - timedelta(days=1)).strftime("%Y-%m-%d")
+    if low == "tomorrow":
+        return (now_ist + timedelta(days=1)).strftime("%Y-%m-%d")
     if re.match(r"^\d{4}-\d{2}-\d{2}$", s):
         return s
     m_dmy = re.match(r"^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$", s)
@@ -861,12 +910,80 @@ def execute_tool(
         return updates
 
     if name == "open_file":
+        import random
+
         identifier = str(args.get("identifier", "")).strip()
-        record = provider.find_record(identifier)
+        position = str(args.get("position", "")).strip().lower()
+        explicit_filters = args.get("filters") if isinstance(args.get("filters"), dict) else {}
+        search_kw = args.get("search")
+
+        relative_words = {"first", "1st", "last", "any", "random", "latest", "top", "one"}
+        if not position and identifier.lower() in relative_words:
+            position = identifier.lower()
+            identifier = ""
+
+        record: dict[str, Any] | None = None
+        if identifier:
+            record = provider.find_record(identifier)
+        else:
+            pos = position or "first"
+            # If user is on a table view (like Explorer) with visible_records and no overriding filters/search, pick from visible_records first
+            visible_records = context.visible_metrics.get("visible_records")
+            if (
+                isinstance(visible_records, list)
+                and visible_records
+                and not explicit_filters
+                and not search_kw
+                and not args.get("date_range")
+            ):
+                chosen_vis = None
+                if pos in ("any", "random"):
+                    chosen_vis = random.choice(visible_records)
+                elif pos in ("last", "latest"):
+                    chosen_vis = visible_records[-1]
+                else:
+                    idx_num = 1
+                    m_idx = re.search(r"\d+", pos)
+                    if m_idx:
+                        idx_num = max(1, int(m_idx.group(0)))
+                    chosen_vis = visible_records[min(idx_num - 1, len(visible_records) - 1)]
+
+                vis_id = str(chosen_vis.get("recordId") or chosen_vis.get("fileNo") or "").strip()
+                if vis_id:
+                    record = provider.find_record(vis_id)
+
+            if not record:
+                merged_f = _merged_filters(context, explicit_filters)
+                search_res = provider.search_rows(
+                    filters=merged_f,
+                    search=search_kw,
+                    date_range=args.get("date_range", active_range),
+                    limit=50,
+                    **date_kwargs,
+                )
+                candidates = search_res.get("rows") or search_res.get("records") or []
+                if candidates:
+                    if pos in ("any", "random"):
+                        record = random.choice(candidates)
+                    elif pos in ("last", "latest"):
+                        record = candidates[-1]
+                    else:
+                        idx_num = 1
+                        m_idx = re.search(r"\d+", pos)
+                        if m_idx:
+                            idx_num = max(1, int(m_idx.group(0)))
+                        record = candidates[min(idx_num - 1, len(candidates) - 1)]
+
         if not record:
-            return {"status": "not_found", "message": f"No file found matching '{identifier}'."}
+            return {
+                "status": "not_found",
+                "message": f"No file found matching '{identifier or position or 'current filters'}'.",
+            }
+
+        row_num = record.get("_row")
+        synthetic_id = f"SCR-{100000 + int(row_num) - 1}" if row_num is not None else ""
         rec_id = str(
-            record.get("Record ID") or record.get("File No.") or record.get("S.No") or record.get("_row") or identifier
+            record.get("Record ID") or synthetic_id or record.get("File No.") or record.get("S.No") or identifier
         ).strip()
         file_no = str(record.get("File No.") or rec_id).strip()
         route = f"/tickets/{quote(rec_id, safe='')}"
@@ -877,7 +994,12 @@ def execute_tool(
                 label=f"Open file: {file_no}",
             )
         )
-        sheet_store.add_audit_log(name, 2, {"identifier": identifier, "record_id": rec_id}, "executed")
+        sheet_store.add_audit_log(
+            name,
+            2,
+            {"identifier": identifier, "position": position, "filters": explicit_filters, "record_id": rec_id},
+            "executed",
+        )
         clean_record = {k: v for k, v in record.items() if not str(k).startswith("_")}
         return {"status": "opened", "route": route, "record": clean_record}
 
@@ -1001,18 +1123,82 @@ def execute_tool(
             collected_actions.append(
                 UIAction(type="navigate_to_page", payload={"page": "overview"}, label="Open overview")
             )
-        focus_target = "kpis" if sec in ("full", "filters") else sec
-        collected_actions.append(
-            UIAction(
-                type="focus_section",
-                payload={"section": focus_target, "tab": "chart" if focus_target in ("issues", "proposals", "permits", "employees") else None},
-                label=f"Walkthrough: {sec}",
-            )
-        )
         live_metrics = provider.query_metrics(
             filters=_merged_filters(context, None),
             date_range=active_range,
         )
+        total = live_metrics.get("total_files", 0)
+        resolved = live_metrics.get("resolved", 0)
+        pending = live_metrics.get("pending", 0)
+        in_prog = live_metrics.get("in_progress", 0)
+        sla_pct = live_metrics.get("sla_compliance_pct", 0)
+
+        if sec == "full":
+            walkthrough_steps = [
+                {
+                    "id": "filters",
+                    "section": "filters",
+                    "title": "Top Filters",
+                    "description": "Filter everything on this page by date, permit type, status, issue, or team member.",
+                },
+                {
+                    "id": "kpis",
+                    "section": "kpis",
+                    "title": "Summary Cards",
+                    "description": f"Quick snapshot: {total} total applications — {resolved} finished, {in_prog} in progress, {pending} waiting, with {sla_pct}% finished on time.",
+                },
+                {
+                    "id": "proposals",
+                    "section": "proposals",
+                    "tab": "chart",
+                    "title": "Proposal Categories",
+                    "description": "Shows what kinds of building or layout projects people are applying for.",
+                },
+                {
+                    "id": "issues",
+                    "section": "issues",
+                    "tab": "chart",
+                    "title": "Common Issues",
+                    "description": "Shows the main reasons files get stuck or need help.",
+                },
+                {
+                    "id": "employees",
+                    "section": "employees",
+                    "tab": "chart",
+                    "title": "Team Performance",
+                    "description": "Shows how many files each team member has handled and how quickly they finish them.",
+                },
+                {
+                    "id": "permits",
+                    "section": "permits",
+                    "tab": "chart",
+                    "title": "Permit Types",
+                    "description": "Shows the split between Building, Layout, and Occupancy permits.",
+                },
+                {
+                    "id": "tracking",
+                    "section": "tracking",
+                    "title": "File Tracking",
+                    "description": "Search for any individual file, check its status, and download the list.",
+                },
+            ]
+            collected_actions.append(
+                UIAction(
+                    type="start_walkthrough",
+                    payload={"steps": walkthrough_steps, "interval_ms": 8500},
+                    label="Start Dashboard Walkthrough",
+                )
+            )
+        else:
+            focus_target = "kpis" if sec == "filters" else sec
+            collected_actions.append(
+                UIAction(
+                    type="focus_section",
+                    payload={"section": focus_target, "tab": "chart" if focus_target in ("issues", "proposals", "permits", "employees") else None},
+                    label=f"Walkthrough: {sec}",
+                )
+            )
+
         sheet_store.add_audit_log(name, 2, {"section": sec}, "executed")
         return {
             "walkthrough_scope": sec,
@@ -1034,20 +1220,52 @@ def execute_tool(
             "filestatus": "file_status",
             "reason": "support_reason",
             "supportreason": "support_reason",
-            "scrutiny_support_reason": "support_reason",
+            "scrutinysupportreason": "support_reason",
+            "scruitnysupportreason": "support_reason",
             "engineer": "supported_by",
             "employee": "supported_by",
-            "assigned_to": "supported_by",
             "supportedby": "supported_by",
+            "assignedto": "assigned_to",
+            "proposalcategory": "proposal_category",
+            "proposal": "proposal_category",
+            "sla": "sla",
+            "query": "query",
+            "search": "query",
         }
         clean_payload: dict[str, str] = {}
+        avail_filters = context.available_filters if isinstance(context.available_filters, dict) else {}
+        permit_synonyms = {
+            "bp": "Building Permission",
+            "building": "Building Permission",
+            "building permission": "Building Permission",
+            "lp": "Layout Permission",
+            "layout": "Layout Permission",
+            "layout permission": "Layout Permission",
+            "oc": "Occupancy Certificate",
+            "occupancy": "Occupancy Certificate",
+            "occupancy certificate": "Occupancy Certificate",
+        }
         for k, v in payload.items():
             if v is None:
                 continue
             norm_k = str(k).strip().lower().replace(" ", "_")
             mapped_k = key_aliases.get(norm_k.replace("_", ""), key_aliases.get(norm_k, norm_k))
-            clean_payload[mapped_k] = str(v).strip()
-        if context.dashboard_id != "overview":
+            val_str = str(v).strip()
+            if mapped_k == "permit_type" and val_str.lower() != "all":
+                val_str = permit_synonyms.get(val_str.lower(), val_str)
+            opts = avail_filters.get(mapped_k)
+            if isinstance(opts, list) and val_str.lower() != "all":
+                exact = next((str(o) for o in opts if str(o).strip().lower() == val_str.lower()), None)
+                if exact:
+                    val_str = exact
+                else:
+                    partial = [str(o) for o in opts if str(o).strip().lower() != "all" and val_str.lower() in str(o).strip().lower()]
+                    if len(partial) == 1:
+                        val_str = partial[0]
+            clean_payload[mapped_k] = val_str
+
+        filterable_pages = {"overview", "explorer", "data", "pending", "sla", "employees", "analytics"}
+        if context.dashboard_id not in filterable_pages:
             collected_actions.append(
                 UIAction(type="navigate_to_page", payload={"page": "overview"}, label="Open overview")
             )
@@ -1119,6 +1337,11 @@ def execute_tool(
         )
         sheet_store.add_audit_log(name, 2, {"page": page}, "executed")
         return {"status": "action_queued", "page": page}
+
+    if name == "close_modal":
+        collected_actions.append(UIAction(type="close_modal", payload={}, label="Close modal"))
+        sheet_store.add_audit_log(name, 2, {}, "executed")
+        return {"status": "action_queued", "closed": True}
 
     if name == "reset_filters":
         collected_actions.append(UIAction(type="reset_filters", payload={}, label="Reset filters"))
@@ -1266,6 +1489,15 @@ def execute_tool(
         }
 
     if name == "create_record":
+        if args.get("scroll_dropdown"):
+            direction = str(args.get("scroll_dropdown")).strip().lower()
+            collected_actions.append(
+                UIAction(type="scroll_form_dropdown", payload={"direction": direction}, label=f"Scroll dropdown {direction}")
+            )
+            if not any(args.get(k) for k in ("file_no", "permit_type", "application", "support_reason", "supported_by", "file_status", "ticket_no", "proposal_category", "assigned_to", "remarks", "start_date", "start_time", "end_date", "end_time", "file_sent_date", "file_assigned_console", "submit", "abandon", "focus_field", "close_dropdown")):
+                sheet_store.add_audit_log(name, 2, {"scroll_dropdown": direction}, "scrolled_dropdown")
+                return {"status": "scrolled_dropdown", "direction": direction}
+
         if args.get("close_dropdown"):
             collected_actions.append(
                 UIAction(type="close_form_dropdown", payload={}, label="Close dropdowns")

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Search, ArrowUpDown, ChevronLeft, ChevronRight, RotateCcw } from 'lucide-react';
 import { api } from '../../services/api';
+import { matchesHighlight, scrollActiveHighlightIntoView } from '../../utils/microHighlight';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { StatusBadge, SLABadge } from '../../components/common/StatusBadge';
@@ -21,6 +22,63 @@ const INITIAL_FILTERS = {
   assignedTo: '',
 };
 
+const PERMIT_SYNONYMS = {
+  bp: 'Building Permission',
+  building: 'Building Permission',
+  'building permission': 'Building Permission',
+  lp: 'Layout Permission',
+  layout: 'Layout Permission',
+  'layout permission': 'Layout Permission',
+  oc: 'Occupancy Certificate',
+  occupancy: 'Occupancy Certificate',
+  'occupancy certificate': 'Occupancy Certificate',
+};
+
+function resolveOptionValue(raw, optionList = [], isPermit = false) {
+  const s = String(raw ?? '').trim();
+  if (!s || s.toLowerCase() === 'all') return '';
+  const canonical = isPermit ? (PERMIT_SYNONYMS[s.toLowerCase()] || s) : s;
+  const exact = optionList.find((o) => String(o).trim().toLowerCase() === canonical.toLowerCase());
+  if (exact) return exact;
+  const partial = optionList.find((o) => String(o).trim().toLowerCase().includes(canonical.toLowerCase()));
+  return partial || canonical;
+}
+
+function resolveDatePresetBounds(preset) {
+  const now = new Date();
+  const fmt = (d) => {
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  };
+  if (preset === 'today') return { startDate: fmt(now), endDate: fmt(now) };
+  if (preset === 'yesterday') {
+    const y = new Date(now);
+    y.setDate(y.getDate() - 1);
+    return { startDate: fmt(y), endDate: fmt(y) };
+  }
+  if (preset === 'last_7_days') {
+    const s = new Date(now);
+    s.setDate(s.getDate() - 7);
+    return { startDate: fmt(s), endDate: fmt(now) };
+  }
+  if (preset === 'last_30_days') {
+    const s = new Date(now);
+    s.setDate(s.getDate() - 30);
+    return { startDate: fmt(s), endDate: fmt(now) };
+  }
+  if (preset === 'this_month') {
+    return { startDate: fmt(new Date(now.getFullYear(), now.getMonth(), 1)), endDate: fmt(now) };
+  }
+  if (preset === 'last_month') {
+    const first = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+    const last = new Date(now.getFullYear(), now.getMonth(), 0);
+    return { startDate: fmt(first), endDate: fmt(last) };
+  }
+  return { startDate: '', endDate: '' };
+}
+
 export function TicketExplorer() {
   const { dropdowns } = useAuth();
   const toast = useToast();
@@ -31,6 +89,7 @@ export function TicketExplorer() {
   const [page, setPage] = useState(1);
   const [data, setData] = useState({ items: [], total: 0, totalPages: 1 });
   const [loading, setLoading] = useState(true);
+  const [microHighlightKey, setMicroHighlightKey] = useState(null);
 
   const options = dropdowns?.options || {};
   const employees = dropdowns?.employees || [];
@@ -57,6 +116,155 @@ export function TicketExplorer() {
   useEffect(() => {
     fetchResults();
   }, [fetchResults]);
+
+  // Sync Explorer filters & currently visible rows with Civit assistant context
+  useEffect(() => {
+    window.dispatchEvent(
+      new CustomEvent('bhoomi:context-sync', {
+        detail: {
+          dashboard_id: 'explorer',
+          active_filters: {
+            application: filters.application || 'All',
+            permit_type: filters.permitType || 'All',
+            file_status: filters.fileStatus || 'All',
+            support_reason: filters.supportReason || 'All',
+            supported_by: filters.supportedBy || 'All',
+            assigned_to: filters.assignedTo || 'All',
+            proposal_category: filters.proposalCategory || 'All',
+            sla: filters.sla || 'All',
+            query: filters.query || '',
+            start_date: filters.startDate || '',
+            end_date: filters.endDate || '',
+          },
+          visible_metrics: {
+            total_records: data.total || 0,
+            page: data.page || 1,
+            total_pages: data.totalPages || 1,
+            visible_records: (data.items || []).map((rec) => ({
+              recordId: rec.recordId,
+              fileNo: rec.fileNo,
+              ticketNo: rec.ticketNo,
+              permitType: rec.permitType,
+              fileStatus: rec.fileStatus,
+              supportedBy: rec.supportedBy,
+              startDate: rec.startDate,
+            })),
+          },
+        },
+      })
+    );
+  }, [filters, data]);
+
+  // Handle Civit UI actions (apply_filter, change_date_range, reset_filters)
+  const applyAssistantActions = useCallback(
+    (actionList) => {
+      if (!Array.isArray(actionList) || actionList.length === 0) return;
+      for (const act of actionList) {
+        if (act.type === 'apply_filter' && act.payload) {
+          const p = act.payload;
+          setFilters((prev) => {
+            const next = { ...prev };
+            if (p.permit_type !== undefined || p.permitType !== undefined) {
+              next.permitType = resolveOptionValue(
+                p.permit_type ?? p.permitType,
+                options['Permit Type'] || [],
+                true
+              );
+            }
+            if (p.application !== undefined) {
+              next.application = resolveOptionValue(p.application, options['Application'] || []);
+            }
+            if (p.file_status !== undefined || p.fileStatus !== undefined) {
+              next.fileStatus = resolveOptionValue(
+                p.file_status ?? p.fileStatus,
+                options['File Status'] || ['Pending', 'In Progress', 'Resolved', 'On Hold']
+              );
+            }
+            if (p.support_reason !== undefined || p.supportReason !== undefined) {
+              next.supportReason = resolveOptionValue(
+                p.support_reason ?? p.supportReason,
+                options['Scrutiny Support Reason'] || []
+              );
+            }
+            if (p.proposal_category !== undefined || p.proposalCategory !== undefined) {
+              next.proposalCategory = resolveOptionValue(
+                p.proposal_category ?? p.proposalCategory,
+                options['Proposal Category'] || []
+              );
+            }
+            if (p.supported_by !== undefined || p.supportedBy !== undefined) {
+              next.supportedBy = resolveOptionValue(
+                p.supported_by ?? p.supportedBy,
+                employees.map((e) => e.name)
+              );
+            }
+            if (p.assigned_to !== undefined || p.assignedTo !== undefined) {
+              next.assignedTo = resolveOptionValue(
+                p.assigned_to ?? p.assignedTo,
+                employees.map((e) => e.name)
+              );
+            }
+            if (p.sla !== undefined) {
+              next.sla = resolveOptionValue(
+                p.sla,
+                slaBands.map((b) => b.label)
+              );
+            }
+            if (p.query !== undefined || p.search !== undefined) {
+              next.query = String(p.query ?? p.search ?? '').trim();
+            }
+            return next;
+          });
+          setPage(1);
+        } else if (act.type === 'change_date_range' && act.payload) {
+          const p = act.payload;
+          if (p.start_date !== undefined || p.end_date !== undefined) {
+            setFilters((prev) => ({
+              ...prev,
+              startDate: p.start_date || '',
+              endDate: p.end_date || '',
+            }));
+          } else if (p.date_range) {
+            const bounds = resolveDatePresetBounds(p.date_range);
+            setFilters((prev) => ({ ...prev, ...bounds }));
+          }
+          setPage(1);
+        } else if (act.type === 'reset_filters') {
+          setFilters(INITIAL_FILTERS);
+          setPage(1);
+        }
+      }
+    },
+    [options, employees, slaBands]
+  );
+
+  useEffect(() => {
+    if (Array.isArray(window.__bhoomiPendingActions) && window.__bhoomiPendingActions.length > 0) {
+      const pending = window.__bhoomiPendingActions;
+      window.__bhoomiPendingActions = [];
+      applyAssistantActions(pending);
+    }
+    const onUiActions = (e) => applyAssistantActions(e.detail || []);
+    const onMutated = () => fetchResults();
+    const onMicroHighlight = (e) => {
+      const key = e.detail?.key;
+      if (!key) return;
+      setMicroHighlightKey(key);
+      scrollActiveHighlightIntoView();
+    };
+    const onMicroClear = () => setMicroHighlightKey(null);
+
+    window.addEventListener('bhoomi:ui-actions', onUiActions);
+    window.addEventListener('bhoomi:data-mutated', onMutated);
+    window.addEventListener('bhoomi:micro-highlight', onMicroHighlight);
+    window.addEventListener('bhoomi:micro-highlight-clear', onMicroClear);
+    return () => {
+      window.removeEventListener('bhoomi:ui-actions', onUiActions);
+      window.removeEventListener('bhoomi:data-mutated', onMutated);
+      window.removeEventListener('bhoomi:micro-highlight', onMicroHighlight);
+      window.removeEventListener('bhoomi:micro-highlight-clear', onMicroClear);
+    };
+  }, [applyAssistantActions, fetchResults]);
 
   const toggleSort = (col) => {
     if (sortBy === col) {
@@ -237,8 +445,21 @@ export function TicketExplorer() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
-                  {data.items.map((rec) => (
-                    <tr key={rec.recordId} className="hover:bg-slate-50">
+                  {data.items.map((rec) => {
+                    const isRowHighlighted = matchesHighlight(
+                      microHighlightKey,
+                      rec.recordId,
+                      rec.fileNo,
+                      rec.ticketNo,
+                      rec.permitType,
+                      rec.supportedBy
+                    );
+                    return (
+                    <tr
+                      key={rec.recordId}
+                      data-highlight-active={isRowHighlighted ? 'true' : undefined}
+                      className={isRowHighlighted ? 'civit-micro-highlight' : 'hover:bg-slate-50'}
+                    >
                       <td className="px-4 py-3 font-mono text-xs">{rec.recordId}</td>
                       <td className="px-4 py-3 font-medium text-slate-900">{rec.ticketNo}</td>
                       <td className="px-4 py-3 text-slate-600">{rec.fileNo}</td>
@@ -259,7 +480,8 @@ export function TicketExplorer() {
                         </Link>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

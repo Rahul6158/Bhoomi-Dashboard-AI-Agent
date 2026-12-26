@@ -187,9 +187,12 @@ async def voice_live_ws(
                                 except Exception as exc:
                                     logger.exception("Voice tool '%s' execution failed", fc.name)
                                     res = {"error": f"Tool '{fc.name}' failed: {exc}"}
-                                for act in actions:
+                                if actions:
                                     await websocket.send_json(
-                                        {"type": "ui_action", "action": act.model_dump()}
+                                        {
+                                            "type": "ui_actions",
+                                            "actions": [act.model_dump() for act in actions],
+                                        }
                                     )
                                 for ch in charts:
                                     await websocket.send_json({"type": "chart", "chart": ch})

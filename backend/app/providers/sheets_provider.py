@@ -22,7 +22,27 @@ FILTER_ALIASES = {
     "supported_by": "Supported By",
     "file_status": "File Status",
     "support_reason": "Scruitny Support Reason",
+    "proposal_category": "Proposal Category",
+    "assigned_to": "Assigned to",
+    "sla": "Time Taken (SLA)",
 }
+
+_PERMIT_SYNONYMS = {
+    "bp": "building permission",
+    "building": "building permission",
+    "building permission": "building permission",
+    "lp": "layout permission",
+    "layout": "layout permission",
+    "layout permission": "layout permission",
+    "oc": "occupancy certificate",
+    "occupancy": "occupancy certificate",
+    "occupancy certificate": "occupancy certificate",
+}
+
+
+def _normalize_permit_value(val: Any) -> str:
+    s = str(val or "").strip().lower()
+    return _PERMIT_SYNONYMS.get(s, s)
 
 
 class GoogleSheetsProvider(DashboardDataProvider):
@@ -117,7 +137,15 @@ class GoogleSheetsProvider(DashboardDataProvider):
                 if not v or str(v).strip().lower() == "all":
                     continue
                 col = self._resolve_column(k, headers)
-                if col and str(r.get(col, "")).strip().lower() != str(v).strip().lower():
+                if not col:
+                    continue
+                row_val = str(r.get(col, "")).strip().lower()
+                flt_val = str(v).strip().lower()
+                if col.lower() == "permit type":
+                    if _normalize_permit_value(row_val) != _normalize_permit_value(flt_val):
+                        matched = False
+                        break
+                elif row_val != flt_val:
                     matched = False
                     break
             if not matched:
@@ -235,6 +263,11 @@ class GoogleSheetsProvider(DashboardDataProvider):
         if not target:
             return None
         rows = sheet_store.get_rows()
+        if target.startswith("scr-") and target[4:].isdigit():
+            expected_row = int(target[4:]) - 100000 + 1
+            for r in rows:
+                if str(r.get("Record ID", "")).strip().lower() == target or r.get("_row") == expected_row:
+                    return r
         priority_cols = ("Record ID", "File No.", "Ticket No./Tracker No.", "S.No", "S.No.")
         # 1. Exact match on priority identifier columns
         for col in priority_cols:

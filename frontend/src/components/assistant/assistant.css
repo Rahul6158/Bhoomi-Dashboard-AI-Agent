@@ -100,7 +100,7 @@
 }
 
 .civit-robot-wrap.state-speaking {
-  animation: botTalkBounce 0.45s ease-in-out infinite;
+  animation: botSpeakCalm 1.2s ease-in-out infinite;
 }
 
 .civit-robot-ring {
@@ -161,25 +161,35 @@
 }
 
 .civit-mouth-idle {
-  fill: #94a3b8;
+  stroke: #94a3b8;
 }
 
-.civit-voice-bars .bar {
-  fill: #38bdf8;
-  transform-origin: center 45px;
-  animation: voiceBar 0.55s ease-in-out infinite alternate;
+.civit-mouth-speaking {
+  stroke: #38bdf8;
+  animation: botSmilePulse 0.9s ease-in-out infinite alternate;
 }
 
-.civit-voice-bars .b2 {
-  animation-delay: 0.12s;
+@keyframes botSpeakCalm {
+  0%,
+  100% {
+    transform: translateY(0px) scale(1);
+  }
+
+  50% {
+    transform: translateY(-2px) scale(1.02);
+  }
 }
 
-.civit-voice-bars .b3 {
-  animation-delay: 0.24s;
-}
+@keyframes botSmilePulse {
+  0% {
+    opacity: 0.75;
+    stroke-width: 2;
+  }
 
-.civit-voice-bars .b4 {
-  animation-delay: 0.36s;
+  100% {
+    opacity: 1;
+    stroke-width: 2.7;
+  }
 }
 
 @keyframes botFloat {
@@ -357,7 +367,7 @@
 }
 
 .civit-robot-wrap.state-speaking {
-  animation: botTalkBounce 0.45s ease-in-out infinite;
+  animation: botSpeakCalm 1.2s ease-in-out infinite;
 }
 
 .civit-robot-ring {
@@ -418,25 +428,35 @@
 }
 
 .civit-mouth-idle {
-  fill: #94a3b8;
+  stroke: #94a3b8;
 }
 
-.civit-voice-bars .bar {
-  fill: #38bdf8;
-  transform-origin: center 45px;
-  animation: voiceBar 0.55s ease-in-out infinite alternate;
+.civit-mouth-speaking {
+  stroke: #38bdf8;
+  animation: botSmilePulse 0.9s ease-in-out infinite alternate;
 }
 
-.civit-voice-bars .b2 {
-  animation-delay: 0.12s;
+@keyframes botSpeakCalm {
+  0%,
+  100% {
+    transform: translateY(0px) scale(1);
+  }
+
+  50% {
+    transform: translateY(-2px) scale(1.02);
+  }
 }
 
-.civit-voice-bars .b3 {
-  animation-delay: 0.24s;
-}
+@keyframes botSmilePulse {
+  0% {
+    opacity: 0.75;
+    stroke-width: 2;
+  }
 
-.civit-voice-bars .b4 {
-  animation-delay: 0.36s;
+  100% {
+    opacity: 1;
+    stroke-width: 2.7;
+  }
 }
 
 @keyframes botFloat {
