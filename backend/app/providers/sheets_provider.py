@@ -260,6 +260,13 @@ class GoogleSheetsProvider(DashboardDataProvider):
 
     def find_record(self, identifier: str) -> dict[str, Any] | None:
         target = identifier.strip().lower()
+        for prefix in ("file no.", "file no", "file", "ticket no.", "ticket no", "ticket", "record id", "record"):
+            if target.startswith(prefix + " "):
+                target = target[len(prefix) :].strip()
+                break
+            if target.startswith(prefix + ":"):
+                target = target[len(prefix) + 1 :].strip()
+                break
         if not target:
             return None
         rows = sheet_store.get_rows()

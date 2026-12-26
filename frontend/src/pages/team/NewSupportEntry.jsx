@@ -486,7 +486,7 @@ export function NewSupportEntry() {
     if (!form.startTime) nextErrors.startTime = 'Required';
     if (isClosedStatus && !form.endDate) nextErrors.endDate = 'Required';
     if (isClosedStatus && !form.endTime) nextErrors.endTime = 'Required';
-    if (!form.remarks.trim()) nextErrors.remarks = 'Required';
+    if (isClosedStatus && !form.remarks.trim()) nextErrors.remarks = 'Required';
     if (form.resubmissionCount === '' || form.resubmissionCount === null || Number(form.resubmissionCount) < 0) {
       nextErrors.resubmissionCount = 'Required';
     }
@@ -810,7 +810,7 @@ export function NewSupportEntry() {
 
         <div>
           <label className={labelCls}>
-            End Date <span className="text-red-500">*</span>
+            End Date {['resolved', 'closed'].includes(String(form.fileStatus || '').trim().toLowerCase()) && <span className="text-red-500">*</span>}
             {errors.endDate && <span className="ml-1 text-[10px] text-red-600">({errors.endDate})</span>}
           </label>
           <input
@@ -818,13 +818,13 @@ export function NewSupportEntry() {
             type="date"
             value={form.endDate}
             onChange={(e) => handleChange('endDate', e.target.value)}
-            className={inputCls('endDate', !form.endDate)}
+            className={inputCls('endDate', !form.endDate && ['resolved', 'closed'].includes(String(form.fileStatus || '').trim().toLowerCase()))}
           />
         </div>
 
         <div>
           <label className={labelCls}>
-            End Time <span className="text-red-500">*</span>
+            End Time {['resolved', 'closed'].includes(String(form.fileStatus || '').trim().toLowerCase()) && <span className="text-red-500">*</span>}
             {errors.endTime && <span className="ml-1 text-[10px] text-red-600">({errors.endTime})</span>}
           </label>
           <input
@@ -832,14 +832,14 @@ export function NewSupportEntry() {
             type="time"
             value={form.endTime}
             onChange={(e) => handleChange('endTime', e.target.value)}
-            className={inputCls('endTime', !form.endTime)}
+            className={inputCls('endTime', !form.endTime && ['resolved', 'closed'].includes(String(form.fileStatus || '').trim().toLowerCase()))}
           />
         </div>
 
         {/* Row 4: Remarks + Resubmission Count */}
         <div className="sm:col-span-2 md:col-span-3 lg:col-span-4">
           <label className={labelCls}>
-            Remarks <span className="text-red-500">*</span>
+            Remarks {['resolved', 'closed'].includes(String(form.fileStatus || '').trim().toLowerCase()) && <span className="text-red-500">*</span>}
             {errors.remarks && <span className="ml-1 text-[10px] text-red-600">({errors.remarks})</span>}
           </label>
           <input

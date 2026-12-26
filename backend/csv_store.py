@@ -474,6 +474,19 @@ def get_record_details(user: Dict[str, Any], payload: Dict[str, Any]) -> Dict[st
     }
 
 
+def _sync_record_to_sheet_store(rec: Dict[str, Any], append_remote: bool = False) -> None:
+    """Sync a newly created or updated record to Google Sheets and the in-memory sheet_store cache."""
+    sheet_fields = {csv_col: rec.get(field, "") for field, csv_col in CANONICAL_CSV_HEADERS}
+    if append_remote:
+        try:
+            res = sheet_store.append_row_to_sheet(fields=sheet_fields)
+            if res.get("ok"):
+                return
+        except Exception as exc:
+            logger.warning("Could not append to Google Sheet (%s); updating local sheet cache.", exc)
+    sheet_store.upsert_local_row(sheet_fields)
+
+
 def create_record(user: Dict[str, Any], payload: Dict[str, Any]) -> Dict[str, Any]:
     if not payload or not str(payload.get("fileNo") or "").strip():
         raise ValueError("File No. is required.")
@@ -528,6 +541,7 @@ def create_record(user: Dict[str, Any], payload: Dict[str, Any]) -> Dict[str, An
         evaluate_record_sla(new_rec, int(time.time() * 1000))
         all_recs.append(new_rec)
         _write_all_records(all_recs)
+        _sync_record_to_sheet_store(new_rec, append_remote=True)
         append_audit_log(user, "CREATE", new_rec["fileNo"], new_rec["recordId"], "SUCCESS", "Created record")
         return new_rec
 
@@ -585,6 +599,7 @@ def update_record(user: Dict[str, Any], payload: Dict[str, Any]) -> Dict[str, An
             evaluate_record_sla(linked, int(time.time() * 1000))
             all_recs.append(linked)
             _write_all_records(all_recs)
+            _sync_record_to_sheet_store(linked, append_remote=True)
             append_audit_log(
                 user,
                 "LINKED_ACTIVITY",
@@ -615,6 +630,7 @@ def update_record(user: Dict[str, Any], payload: Dict[str, Any]) -> Dict[str, An
         evaluate_record_sla(updated, int(time.time() * 1000))
         all_recs[idx] = updated
         _write_all_records(all_recs)
+        _sync_record_to_sheet_store(updated, append_remote=False)
 
         action_name = "STATUS_CHANGE" if existing.get("fileStatus") != updated.get("fileStatus") else "UPDATE"
         append_audit_log(

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import calendar
+import contextlib
 from datetime import datetime, timedelta
 import re
 import threading
@@ -756,14 +757,23 @@ def execute_tool(
         date_kwargs["end_date"] = ed
 
     if name == "query_dashboard_metrics":
+        explicit_filters = args.get("filters") if isinstance(args.get("filters"), dict) else {}
         res = provider.query_metrics(
-            filters=_merged_filters(context, args.get("filters")),
+            filters=_merged_filters(context, explicit_filters),
             date_range=args.get("date_range", active_range),
             **date_kwargs,
         )
         if sd or ed:
             res["start_date"] = sd
             res["end_date"] = ed
+        if explicit_filters and not any(a.type == "apply_filter" for a in collected_actions):
+            collected_actions.append(
+                UIAction(
+                    type="apply_filter",
+                    payload={str(k): str(v) for k, v in explicit_filters.items() if v is not None},
+                    label=f"Filter: {', '.join(f'{k}={v}' for k, v in explicit_filters.items() if v is not None)}",
+                )
+            )
         if not any(a.type == "focus_section" for a in collected_actions):
             if context.dashboard_id != "overview" and not any(
                 a.type == "navigate_to_page" for a in collected_actions
@@ -778,15 +788,30 @@ def execute_tool(
         return res
 
     if name == "aggregate_data":
+        explicit_filters = args.get("filters") if isinstance(args.get("filters"), dict) else {}
         group_by = args.get("group_by", "")
         rows = provider.aggregate_by(
             group_by=group_by,
             metric="count",
-            filters=_merged_filters(context, args.get("filters")),
+            filters=_merged_filters(context, explicit_filters),
             date_range=args.get("date_range", active_range),
             limit=int(args.get("limit", 12)),
             **date_kwargs,
         )
+        if explicit_filters and not any(a.type == "apply_filter" for a in collected_actions):
+            collected_actions.append(
+                UIAction(
+                    type="apply_filter",
+                    payload={str(k): str(v) for k, v in explicit_filters.items() if v is not None},
+                    label=f"Filter: {', '.join(f'{k}={v}' for k, v in explicit_filters.items() if v is not None)}",
+                )
+            )
+        if (sd or ed or args.get("date_range")) and not any(a.type == "change_date_range" for a in collected_actions):
+            if sd or ed:
+                collected_actions.append(UIAction(type="change_date_range", payload={"start_date": sd or "", "end_date": ed or ""}, label=f"Date: {sd or '...'} to {ed or '...'}"))
+            else:
+                dr = args.get("date_range")
+                collected_actions.append(UIAction(type="change_date_range", payload={"date_range": dr}, label=f"Date range: {dr}"))
         _auto_focus_section_for_column(group_by, context, collected_actions)
         sheet_store.add_audit_log(name, 1, args, "executed")
         return {"group_by": group_by, "start_date": sd, "end_date": ed, "results": rows}
@@ -815,13 +840,40 @@ def execute_tool(
         return spec
 
     if name == "search_records":
+        explicit_filters = args.get("filters") if isinstance(args.get("filters"), dict) else {}
+        search_kw = args.get("search")
         res = provider.search_rows(
-            filters=_merged_filters(context, args.get("filters")),
-            search=args.get("search"),
+            filters=_merged_filters(context, explicit_filters),
+            search=search_kw,
             date_range=args.get("date_range", active_range),
             limit=int(args.get("limit", 20)),
             **date_kwargs,
         )
+        if args.get("show_in_ui", True):
+            if context.dashboard_id not in ("explorer", "data"):
+                collected_actions.append(
+                    UIAction(type="navigate_to_page", payload={"page": "explorer"}, label="Open Ticket Explorer")
+                )
+            filter_payload = {str(k): str(v) for k, v in explicit_filters.items() if v is not None}
+            if search_kw:
+                filter_payload["query"] = str(search_kw).strip()
+            if filter_payload:
+                collected_actions.append(
+                    UIAction(
+                        type="apply_filter",
+                        payload=filter_payload,
+                        label=f"Search: {', '.join(f'{k}={v}' for k, v in filter_payload.items())}",
+                    )
+                )
+            if sd or ed:
+                collected_actions.append(
+                    UIAction(type="change_date_range", payload={"start_date": sd or "", "end_date": ed or ""}, label=f"Date: {sd or '...'} to {ed or '...'}")
+                )
+            elif args.get("date_range"):
+                dr = args.get("date_range")
+                collected_actions.append(
+                    UIAction(type="change_date_range", payload={"date_range": dr}, label=f"Date range: {dr}")
+                )
         sheet_store.add_audit_log(name, 1, args, "executed")
         return res
 
@@ -925,6 +977,10 @@ def execute_tool(
         record: dict[str, Any] | None = None
         if identifier:
             record = provider.find_record(identifier)
+            if not record:
+                with contextlib.suppress(Exception):
+                    provider.refresh()
+                record = provider.find_record(identifier)
         else:
             pos = position or "first"
             # If user is on a table view (like Explorer) with visible_records and no overriding filters/search, pick from visible_records first
@@ -1585,7 +1641,8 @@ def execute_tool(
             "startTime",
         }
         status_val = str(combined_draft.get("fileStatus") or "").strip().lower()
-        if status_val in ("resolved", "closed"):
+        is_closed_status = status_val in ("resolved", "closed")
+        if is_closed_status:
             core_required_keys.update({"endDate", "endTime"})
 
         missing_required = [
@@ -1595,7 +1652,12 @@ def execute_tool(
             and str(combined_draft.get(key) if combined_draft.get(key) is not None else "").strip() == ""
         ]
         next_missing = next(
-            ({"key": k, "label": lbl, "is_dropdown": is_dd} for k, lbl, is_dd in entry_field_sequence if str(combined_draft.get(k) if combined_draft.get(k) is not None else "").strip() == ""),
+            (
+                {"key": k, "label": lbl, "is_dropdown": is_dd}
+                for k, lbl, is_dd in entry_field_sequence
+                if (is_closed_status or k not in ("endDate", "endTime"))
+                and str(combined_draft.get(k) if combined_draft.get(k) is not None else "").strip() == ""
+            ),
             None,
         )
 

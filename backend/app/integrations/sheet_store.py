@@ -193,6 +193,25 @@ class SheetStore:
         self.sync()
         return {"ok": True, "appended": True, "sheet": target_sheet, "result": res}
 
+    def upsert_local_row(self, fields: dict[str, Any], sheet_name: str | None = None) -> None:
+        """Immediately reflect a newly created or updated record in the in-memory sheet cache."""
+        with self._lock:
+            if not self.sheets:
+                return
+            target_sheet = sheet_name if (sheet_name and sheet_name in self.sheets) else next(iter(self.sheets.keys()))
+            tab = self.sheets[target_sheet]
+            rows = tab.setdefault("rows", [])
+            rec_id = str(fields.get("Record ID") or "").strip().lower()
+            if rec_id:
+                for idx, existing in enumerate(rows):
+                    if str(existing.get("Record ID") or "").strip().lower() == rec_id:
+                        rows[idx] = {**existing, **fields}
+                        return
+            row_copy = dict(fields)
+            row_copy.setdefault("_row", len(rows) + 2)
+            row_copy.setdefault("_sheet", target_sheet)
+            rows.append(row_copy)
+
     def add_audit_log(self, action_name: str, tier: int, args: dict[str, Any], status: str) -> None:
         self.audit_logs.insert(
             0,
